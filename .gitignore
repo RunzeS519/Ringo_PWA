@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.npm-cache/
+*.tsbuildinfo
+.DS_Store
+*.local
+.env
+.env.*
+!.env.example
+
+# Keep generated preview and test output local. C1 verification needs these tools.
+/artifacts/*
+!/artifacts/refinement/
+/artifacts/refinement/*
+!/artifacts/refinement/tools/
