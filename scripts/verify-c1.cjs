@@ -3,7 +3,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
 const modules=process.env.RINGO_QA_MODULES||path.join(os.homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules')
 const {chromium,webkit,firefox}=require(path.join(modules,'playwright'))
 const channel=process.env.RINGO_QA_BROWSER||'chrome',url=process.env.RINGO_QA_URL||'http://127.0.0.1:5181'
-const project=path.resolve(__dirname,'..'),output=path.join(project,'artifacts/c1',channel)
+const project=path.resolve(__dirname,'..'),output=path.join(project,'artifacts/spatial-voice',channel)
 const VK='ringo.voice-guidance.v1',AK='ringo.activities.v1',OLD='ringo.demo.memories.v1',DK='ringo.presentation.device.v1',LK='ringo.language.v1'
 const report={generatedAt:new Date().toISOString(),tests:[],layouts:[],axe:[],runtimeErrors:[],browsers:{},limits:['Web Speech and permission-error scenarios mocked; audible speech not verified','No iPhone, iOS Safari, VoiceOver or TalkBack device testing']};let browser
 async function test(name,fn){try{await fn();report.tests.push({name,status:'passed'});console.log('PASS',name)}catch(e){report.tests.push({name,status:'failed',error:e.stack});console.error('FAIL',name,e.message)}}
@@ -32,102 +32,181 @@ async function session(options={}){
 }
 async function at(page,route){await page.goto(url+route);await page.waitForFunction(()=>document.documentElement.lang==='zh-CN'&&document.querySelectorAll('h1').length===1);await page.waitForTimeout(70)}
 async function shot(page,name){await page.screenshot({path:path.join(output,'screenshots',name+'.png'),fullPage:true})}
-async function issues(page){return page.evaluate(()=>{
- const out=[],width=document.documentElement.clientWidth,visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('.sr-only')
- if(document.documentElement.scrollWidth>width+1)out.push('page-overflow')
- if(document.documentElement.lang!=='zh-CN')out.push('wrong-lang')
- if(document.querySelectorAll('h1').length!==1)out.push('heading-count')
- if(document.querySelectorAll('.voice-control').length!==1)out.push('voice-count')
- const nav=document.querySelector('.bottom-nav');if(nav){const tops=[...nav.children].map(e=>e.getBoundingClientRect().top);if(Math.max(...tops)-Math.min(...tops)>.5)out.push('navigation-wrapped')}
- for(const e of document.querySelectorAll('button,a:not(.skip-link),select')){if(!visible(e))continue;const r=e.getBoundingClientRect();if(r.width<43.5||r.height<43.5)out.push('small-target:'+e.textContent);if(r.left<-.5||r.right>width+.5||e.scrollWidth>e.clientWidth+1)out.push('control-overflow:'+e.textContent);if(!e.textContent.trim()&&!e.getAttribute('aria-label'))out.push('missing-name')}
- for(const e of document.querySelectorAll('h1,h2,h3,p'))if(visible(e)&&!e.classList.contains('sr-only')&&e.scrollWidth>e.clientWidth+1)out.push('text-overflow:'+e.textContent)
- const walker=document.createTreeWalker(document.querySelector('.app-shell'),NodeFilter.SHOW_TEXT);let n
- while(n=walker.nextNode()){const e=n.parentElement,text=n.textContent.trim();if(!text||!visible(e)||e.closest('script,style,svg'))continue;if(/[a-zA-Z]{2,}/.test(text.replaceAll('Ringo','')))out.push('untranslated:'+text)}
- const circle=document.querySelector('.connection-disc');if(circle){const r=circle.getBoundingClientRect();if(Math.abs(r.width-r.height)>.5)out.push('non-circular:'+r.width+'x'+r.height)}
- return out
-})}
 async function audit(page,label){
  await page.addScriptTag({path:path.join(project,'artifacts/refinement/tools/axe.min.js')})
  const result=await page.evaluate(async()=>{const r=await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}});return{version:axe.version,violations:r.violations.map(v=>({id:v.id,impact:v.impact,help:v.help,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),incomplete:r.incomplete.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)}))}})
  report.axe.push({label,...result});assert.deepEqual(result.violations,[],label+' accessibility violations')
 }
-async function enable(page){
- await page.locator('.voice-control').click()
- const dialog=page.getByRole('dialog',{name:'语音设置',exact:true})
- if(await dialog.count()){await dialog.getByRole('radio',{name:'Ringo 语音引导',exact:true}).check();await dialog.getByRole('button',{name:'关闭',exact:true}).click()}
-}
+const pad=(page,name)=>page.locator('.pad-cell').filter({has:page.getByText(name,{exact:true})})
+async function enable(page){await pad(page,'位置与语音').click();await pad(page,'启用 Ringo 语音').click();await pad(page,'返回任务').click()}
 async function main(){
  await fs.mkdir(path.join(output,'screenshots'),{recursive:true});browser=await chromium.launch({channel,headless:true});report.browsers[channel]=await browser.version()
  for(const[name,type]of Object.entries({webkit,firefox})){try{const b=await type.launch({headless:true});report.browsers[name]='available, not tested in this run';await b.close()}catch{report.browsers[name]='not installed; not tested'}}
- await test('Reader mode is a hard speech gate across Welcome, Device, Memory, practice and Support',async()=>{
-  const{context,page}=await session();try{
-   await at(page,'/');await page.getByRole('radio',{name:'我是亲友协助者'}).check();await page.getByRole('button',{name:'继续',exact:true}).click();await page.waitForURL('**/trusted');await page.getByRole('link',{name:'返回',exact:true}).click();await page.getByRole('button',{name:'亲友协助',exact:true}).click();await page.getByRole('button',{name:'志愿者协助',exact:true}).click()
-   await page.getByRole('link',{name:'设备',exact:true}).click();await page.getByRole('button',{name:'查找设备',exact:true}).click();await page.getByRole('button',{name:'取消查找',exact:true}).click();await page.getByRole('button',{name:'重新查找',exact:true}).click();await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor();assert.equal(await page.locator('.task-announcements').getAttribute('aria-live'),'polite')
-   await page.getByRole('link',{name:'记忆',exact:true}).click();await page.getByRole('button',{name:'添加倒水到常用操作',exact:true}).click();await page.getByRole('button',{name:'了解倒水操作',exact:true}).first().click();const modal=page.getByRole('dialog',{name:'倒水',exact:true});assert.ok(await modal.getAttribute('aria-describedby'));await modal.getByRole('button',{name:'讲解内容',exact:true}).click();assert.match(await modal.locator('.task-announcements').innerText(),/^这是倒水/);await modal.getByRole('button',{name:'开始练习',exact:true}).click();await modal.getByRole('button',{name:'下一步',exact:true}).click();await modal.getByRole('button',{name:'关闭',exact:true}).click();assert.equal(await page.evaluate(()=>window.__speech.calls.length),0);assert.equal(await page.evaluate(()=>window.__speech.active),null)
-   await page.getByRole('button',{name:'语音设置',exact:true}).click();assert.equal(await page.getByRole('radio',{name:'系统读屏模式',exact:true}).isChecked(),true);assert.equal(await page.getByRole('button',{name:'重听当前说明',exact:true}).isDisabled(),true);await shot(page,'reader-settings')
+ const routes = ['/home','/device','/support','/support?view=contacts','/support?view=camera','/trusted','/memories','/memories?item=clothes&stage=lesson','/memories?item=clothes&stage=1','/feedback','/welcome']
+ await test('Four whole-screen targets at every depth, including enlarged text and landscape',async()=>{
+  const {context,page}=await session({context:{isMobile:true,hasTouch:true}})
+  try {
+   for(const [width,height,scale] of [[320,568,1],[390,844,1],[844,390,1],[320,568,2],[844,390,2],[1200,800,1]]){
+    await page.setViewportSize({width,height})
+    for(const route of routes){
+     await at(page,route); await page.evaluate(scale=>document.documentElement.style.fontSize=scale*100+'%',scale)
+     const rects=await page.locator('.pad-cell').evaluateAll(nodes=>nodes.map(n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}))
+     assert.equal(rects.length,4)
+     for(const [i,rect] of rects.entries()){
+      const x=i%2*width/2,y=Math.floor(i/2)*height/2
+      ;[x,y,width/2,height/2].forEach((v,k)=>assert.ok(Math.abs(v-rect[k])<=1,route+' '+JSON.stringify(rect)))
+      for(const [dx,dy] of [[1,1],[width/2-1,height/2-1]])assert.equal(await page.evaluate(([x,y])=>Array.from(document.querySelectorAll('.pad-cell')).indexOf(document.elementFromPoint(x,y)?.closest('.pad-cell')),[x+dx,y+dy]),i)
+     }
+     assert.ok(await page.evaluate(()=>document.documentElement.scrollHeight <= innerHeight+1 && document.documentElement.scrollWidth<=innerWidth+1))
+     assert.ok(await page.locator('.pad-cell').evaluateAll(nodes=>nodes.every(n=>n.querySelector('strong').getBoundingClientRect().bottom<=n.querySelector('.pad-body').getBoundingClientRect().bottom+1)),route+' primary label clipped')
+     report.layouts.push({width,height,scale,route})
+    }
+   }
   }finally{await context.close()}
  })
- await test('Ringo opt-in, role changes, result priorities, retry interrupts old result and cross-route continuity',async()=>{
-  const{context,page}=await session();try{
-   await at(page,'/');await enable(page);assert.match(await page.evaluate(()=>window.__speech.active.text),/^欢迎使用 Ringo/);await page.getByRole('radio',{name:'我是亲友协助者'}).check();assert.match(await page.evaluate(()=>window.__speech.active.text),/已选择亲友协助者/);await page.getByRole('radio',{name:'我是 Ringo 用户'}).check();await page.getByRole('button',{name:'继续',exact:true}).click();await page.waitForTimeout(90);assert.match(await page.evaluate(()=>window.__speech.active.text),/已进入首页/)
-   await page.getByRole('link',{name:'查找设备',exact:true}).click();await page.getByRole('heading',{name:'设备',exact:true}).waitFor();assert.match(await page.evaluate(()=>window.__speech.active.text),/设备页面/);await page.getByRole('button',{name:'查找设备',exact:true}).click();assert.equal(await page.evaluate(()=>window.__speech.active.text),'正在查找 Ringo 设备。');await page.getByRole('link',{name:'首页',exact:true}).click();await page.locator('.connected-battery').waitFor();assert.match(await page.evaluate(()=>window.__speech.active.text),/^已找到设备，Ringo0374/)
-   await page.getByRole('link',{name:'记忆',exact:true}).click();await page.getByRole('heading',{name:'记忆',exact:true}).waitFor();assert.match(await page.evaluate(()=>window.__speech.active.text),/^已找到设备/);await page.evaluate(()=>window.__finish());await page.waitForFunction(()=>window.__speech.active?.text.includes('记忆页面'));assert.match(await page.evaluate(()=>window.__speech.active.text),/记忆页面/)
-   await page.getByRole('button',{name:'了解倒水操作',exact:true}).first().click();assert.match(await page.evaluate(()=>window.__speech.active.text),/^这是倒水/);await page.getByRole('button',{name:'开始练习',exact:true}).click();assert.match(await page.evaluate(()=>window.__speech.active.text),/^本地引导/);await page.getByRole('button',{name:'关闭',exact:true}).click();assert.match(await page.evaluate(()=>window.__speech.active.text),/已关闭操作说明/)
-   await page.getByRole('link',{name:'设备',exact:true}).click();await page.getByRole('button',{name:'重新查找',exact:true}).click();assert.equal(await page.evaluate(()=>window.__speech.active.text),'正在查找 Ringo 设备。');await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor();await page.getByRole('button',{name:'重新查找',exact:true}).click();assert.equal(await page.evaluate(()=>window.__speech.active.text),'正在查找 Ringo 设备。');await page.getByRole('button',{name:'取消查找',exact:true}).click();assert.match(await page.evaluate(()=>window.__speech.active.text),/^已取消查找/)
-   assert.equal(await page.evaluate(()=>window.__speech.calls.every(c=>c.lang==='zh-CN'&&c.voice==='zh-CN')),true)
+ await test('Touch, keyboard, readout positions, screen-reader mode, activity storage and return focus',async()=>{
+  const {context,page}=await session({context:{isMobile:true,hasTouch:true}})
+  try {
+   await at(page,'/');await page.waitForURL('**/home')
+   for(const name of ['连接设备，左上','请求协助，右上','练习重复事项，左下','语音反馈，右下']){
+    await page.keyboard.press('Tab');assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),name)
+   }
+   await page.touchscreen.tap(1,1);await pad(page,'查找设备').click();await pad(page,'取消查找').click()
+   await pad(page,'重新查找').click();await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor()
+   await pad(page,'听设备状态').click();assert.match(await page.locator('.task-announcements').innerText(),/85%/)
+   await pad(page,'返回首页').click();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='连接设备，左上')
+   await pad(page,'请求协助').click();await pad(page,'选择联系人').click();await pad(page,'请求志愿者').click()
+   assert.match(await page.locator('.task-announcements').innerText(),/志愿者/)
+   await pad(page,'联系亲友').click();await pad(page,'呼叫杰米').click()
+   await page.getByText('杰米联系界面已就绪，尚未发起实际通话。',{exact:true}).first().waitFor()
+   await at(page,'/memories');await pad(page,'换个事项').click();await pad(page,'练习衣物辨认').click()
+   await pad(page,'加入常用').click();assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).items[0].id,AK),'clothes')
+   await pad(page,'开始练习').click();await pad(page,'重听这一步').click();assert.match(await page.locator('.task-announcements').innerText(),/衣物/)
+   await pad(page,'下一步').click();await pad(page,'完成练习').click();await pad(page,'返回首页').click()
+   assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
   }finally{await context.close()}
  })
- await test('Mode switching clears current and queued speech; persistence, old preference and cross-tab reader sync',async()=>{
-  for(const seed of [{[VK]:'on'},{'ringo.speech-mode.v1':'ringo'},{'ringo.speech-mode.v1':'reader',[VK]:'on'}]){
-   const{context,page}=await session({seed});try{await at(page,'/device');assert.equal(await page.evaluate(()=>window.__speech.calls.length),0);await enable(page);await page.getByRole('button',{name:'查找设备',exact:true}).click();await page.getByRole('link',{name:'记忆',exact:true}).click();await page.getByRole('button',{name:'语音设置',exact:true}).click();await page.getByRole('radio',{name:'系统读屏模式',exact:true}).check();assert.equal(await page.evaluate(()=>window.__speech.active),null);const count=await page.evaluate(()=>window.__speech.calls.length);await page.waitForTimeout(1800);await page.evaluate(()=>window.__finish());assert.equal(await page.evaluate(()=>window.__speech.calls.length),count);assert.equal(await page.evaluate(()=>localStorage.getItem('ringo.speech-mode.v1')),'reader');await page.reload();assert.equal(await page.locator('.voice-control').getAttribute('aria-pressed'),'false');assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)}finally{await context.close()}
-  }
-  const s=await session();try{await at(s.page,'/home');await enable(s.page);const other=await s.context.newPage();await at(other,'/home');await other.evaluate(()=>localStorage.setItem('ringo.speech-mode.v1','reader'));await s.page.waitForFunction(()=>window.__speech.active===null);assert.equal(await s.page.locator('.voice-control').getAttribute('aria-pressed'),'false')}finally{await s.context.close()}
+ await test('Ringo speech opt-in, orientation guide, opt-out and cross-tab preference',async()=>{
+  const {context,page}=await session()
+  try{
+   await at(page,'/device');await enable(page);assert.match(await page.evaluate(()=>window.__speech.active?.text),/设备连接/)
+   await pad(page,'位置与语音').click();await pad(page,'重听位置').click()
+   assert.match(await page.evaluate(()=>window.__speech.active?.text),/左上查找设备.*左下返回首页/)
+   const other=await context.newPage();await at(other,'/home');await other.evaluate(()=>localStorage.setItem('ringo.speech-mode.v1','reader'))
+   await pad(page,'启用 Ringo 语音').waitFor();assert.equal(await page.evaluate(()=>window.__speech.active),null)
+   await pad(page,'返回任务').click();assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'位置与语音，右下')
+  }finally{await context.close()}
  })
- await test('Short Support selection / Jamie speech is truthful; notifications and feedback results',async()=>{
-  const{context,page}=await session();try{await at(page,'/home');await enable(page);await page.getByRole('button',{name:'通知与提醒',exact:true}).click();assert.match(await page.evaluate(()=>window.__speech.active.text),/暂无新通知/);await page.getByRole('link',{name:'进入协助',exact:true}).click();await page.getByRole('button',{name:'亲友协助',exact:true}).click();await page.evaluate(()=>window.__finish());await page.getByRole('button',{name:'志愿者协助',exact:true}).click();assert.equal(await page.evaluate(()=>window.__speech.active.text),'已选择志愿者协助。');await page.getByRole('button',{name:'亲友协助',exact:true}).click();await page.getByRole('link',{name:'进入亲友协助',exact:true}).click();await page.getByRole('button',{name:'呼叫杰米',exact:true}).click();await page.getByText('杰米联系界面已就绪，尚未发起实际通话。',{exact:true}).first().waitFor();assert.match(await page.evaluate(()=>window.__speech.active.text),/尚未发起实际通话/);await at(page,'/device');await enable(page);await page.getByRole('button',{name:'反馈建议',exact:true}).click();assert.match(await page.evaluate(()=>window.__speech.active.text),/没有发送任何内容/)}finally{await context.close()}
+ await test('Stored connection and legacy common activities survive the new navigation; blocked storage is reported',async()=>{
+  const {context,page}=await session({seed:{[LK]:'en-US',[OLD]:[{id:'metro-elevator',templateId:'metro-elevator',schemaVersion:2,savedAt:'2026-11-03T00:00:00Z'}]}})
+  try{
+   await at(page,'/memories');await pad(page,'练习电梯按钮辨认').click();await pad(page,'移出常用').waitFor()
+   await pad(page,'返回选项').click();await pad(page,'换个事项').click();await pad(page,'练习倒水').click()
+   await pad(page,'加入常用').click();assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).items[0].source,AK),'legacy')
+   await page.reload();await pad(page,'移出常用').click()
+   await at(page,'/device');await pad(page,'查找设备').click();await page.getByText(/电量 85%/).first().waitFor()
+   await page.reload();await pad(page,'听设备状态').click();assert.match(await page.locator('.task-announcements').innerText(),/85%/)
+   assert.equal(await page.evaluate(k=>localStorage.getItem(k),LK),'en-US');assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN')
+  }finally{await context.close()}
+  const blocked=await session({block:AK});try{await at(blocked.page,'/memories?item=clothes&stage=lesson');await pad(blocked.page,'加入常用').click();await blocked.page.getByText(/未能保存更改/).first().waitFor();assert.equal(await blocked.page.evaluate(k=>localStorage.getItem(k),AK),null)}finally{await blocked.context.close()}
  })
- await test('Speech rejection, missing/delayed Chinese voices, unsupported browser and no hidden retries',async()=>{
-  const{context,page}=await session();try{await at(page,'/device');await page.evaluate(()=>window.__speech.reject=true);await enable(page);await page.getByText('语音未能播放。',{exact:false}).first().waitFor();const n=await page.evaluate(()=>window.__speech.calls.length);await page.waitForTimeout(200);assert.equal(await page.evaluate(()=>window.__speech.calls.length),n);await page.evaluate(()=>{window.__speech.reject=false;window.__speech.voices=[{name:'English',lang:'en-US'}]});await enable(page);await page.getByText('没有可用的当前语言语音。',{exact:false}).first().waitFor();assert.equal(await page.evaluate(()=>window.__speech.calls.length),n);await page.evaluate(()=>{window.__speech.voices=[{name:'Chinese',lang:'zh-CN'}];window.__voices()});assert.equal(await page.evaluate(()=>window.__speech.calls.length),n);await enable(page);assert.equal(await page.evaluate(()=>window.__speech.active.lang),'zh-CN')}finally{await context.close()}
-  const s=await session({unsupported:true});try{await at(s.page,'/device');await enable(s.page);await s.page.getByText('当前浏览器不支持网站语音，请使用文字或系统屏幕阅读器。').first().waitFor()}finally{await s.context.close()}
+ await test('Saved speech preference is re-armed manually; missing voices and unsupported speech give a readable result',async()=>{
+  const {context,page}=await session({seed:{[VK]:'on'}})
+  try{
+   await at(page,'/device');assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
+   await page.evaluate(()=>window.__speech.voices=[]);await enable(page)
+   await page.getByText(/没有可用的当前语言语音/).first().waitFor()
+   await page.evaluate(()=>{window.__speech.voices=[{lang:'zh-CN',name:'中文'}];window.__voices()})
+   assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
+   await enable(page);await pad(page,'查找设备').click();await pad(page,'返回首页').click()
+   await page.waitForFunction(()=>window.__speech.active?.text.includes('已找到设备'))
+   await pad(page,'练习重复事项').click();await page.evaluate(()=>window.__finish())
+   await page.waitForFunction(()=>window.__speech.active?.text.includes('重复事项练习'))
+  }finally{await context.close()}
+  const s=await session({unsupported:true});try{await at(s.page,'/device');await enable(s.page);await s.page.getByText(/当前浏览器不支持网站语音/).first().waitFor()}finally{await s.context.close()}
+ })
+ await test('Direct feedback stays silent; denied microphone, cancel, late permission and navigation release',async()=>{
+  const {context,page}=await session()
+  try{
+   await at(page,'/feedback')
+   assert.equal(await page.locator('input,textarea').count(),0)
+   await page.evaluate(()=>{window.calls=0;Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>{window.calls++;throw new DOMException('denied','NotAllowedError')}}})})
+   await pad(page,'返回首页').click();await pad(page,'语音反馈').click();await page.getByText(/麦克风权限被拒绝/).first().waitFor()
+   assert.equal(await page.evaluate(()=>window.calls),1)
+   await page.evaluate(()=>Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>new Promise(resolve=>window.grant=()=>{window.stopped=false;resolve({getTracks:()=>[{stop:()=>window.stopped=true}]})})}}))
+   await pad(page,'开始录音').click();await pad(page,'取消开启').click();await page.evaluate(()=>window.grant());await page.waitForFunction(()=>window.stopped)
+   await pad(page,'开始录音').click();await pad(page,'返回首页').click();await page.evaluate(()=>window.grant());await page.waitForFunction(()=>window.stopped)
+   assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
+  }finally{await context.close()}
+ })
+ await test('Native microphone and MediaRecorder with generated audio: entry, playback, save/share, background stop',async()=>{
+  const fake=await chromium.launch({channel,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+  try{
+   const ctx=await fake.newContext({viewport:{width:390,height:844}}),page=await ctx.newPage()
+   await page.addInitScript(()=>{const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async constraints=>{window.micArgs=constraints;window.mic=await original(constraints);return window.mic}})
+   await at(page,'/feedback');assert.equal(await page.evaluate(()=>!!window.mic),false)
+   await pad(page,'返回首页').click();await pad(page,'语音反馈').click()
+   await pad(page,'结束录音').waitFor();assert.deepEqual(await page.evaluate(()=>window.micArgs),{audio:true,video:false})
+   assert.equal(await page.evaluate(()=>window.mic.getVideoTracks().length),0)
+   await shot(page,'voice-recording');await audit(page,'recording')
+   await page.waitForTimeout(550);await pad(page,'结束录音').click();await pad(page,'回听原声').waitFor()
+   assert.equal(await page.evaluate(()=>window.mic.getTracks().every(t=>t.readyState==='ended')),true)
+   await pad(page,'回听原声').click();await page.waitForFunction(()=>document.querySelector('audio').currentTime>0)
+   await shot(page,'voice-review');await audit(page,'review')
+   await pad(page,'处理录音').click()
+   await page.evaluate(()=>{Object.defineProperty(navigator,'canShare',{configurable:true,value:()=>false})})
+   await page.reload();await pad(page,'开始录音').waitFor();assert.equal(await page.evaluate(()=>!!window.mic),false)
+   await pad(page,'开始录音').click();await pad(page,'结束录音').waitFor();await page.waitForTimeout(260)
+   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await pad(page,'回听原声').waitFor()
+   await page.evaluate(()=>Object.defineProperty(navigator,'canShare',{configurable:true,value:()=>false}))
+   await pad(page,'处理录音').click()
+   const downloading=page.waitForEvent('download');await pad(page,'保存音频').click();const download=await downloading
+   assert.match(download.suggestedFilename(),/^Ringo-语音反馈\./);assert.ok((await fs.stat(await download.path())).size>0)
+   await page.evaluate(()=>{Object.defineProperty(navigator,'canShare',{configurable:true,value:()=>true});Object.defineProperty(navigator,'share',{configurable:true,value:async data=>{window.sharedFile=data.files[0]}})})
+   await pad(page,'返回上一步').click();await pad(page,'处理录音').click();await pad(page,'分享原声').click()
+   assert.ok(await page.evaluate(()=>window.sharedFile.size>0))
+   await page.evaluate(()=>Object.defineProperty(navigator,'share',{configurable:true,value:async()=>{throw new DOMException('Cancelled','AbortError')}}))
+   await pad(page,'分享原声').click();await page.getByText('分享已取消，录音仍可回听。',{exact:true}).first().waitFor()
+   await pad(page,'保存或重录').click()
+   const saved=page.waitForEvent('download');await pad(page,'保存音频').click();assert.ok((await fs.stat(await (await saved).path())).size>0)
+   await pad(page,'返回上一步').click();await pad(page,'返回上一步').click()
+   await pad(page,'返回首页').click();await pad(page,'语音反馈').click();await pad(page,'回听原声').waitFor()
+   await ctx.close()
+  }finally{await fake.close()}
+ })
+ await test('Accessibility tree and screenshots at each task depth',async()=>{
+  const {context,page}=await session()
+  try{
+   for(const [i,route] of routes.entries()){
+    await at(page,route);await audit(page,route);await shot(page,['home','device','support','contacts','camera','trusted','practice','lesson','step','feedback','welcome'][i])
+    assert.equal(await page.locator('.pad-cell').count(),4)
+   }
+   await pad(page,'位置与语音').click();await audit(page,'position-guide');await shot(page,'position-guide')
+  }finally{await context.close()}
  })
  await test('Camera local video only: rear constraints, rendered preview, one stream, Stop releases tracks',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support');assert.equal(await page.evaluate(()=>window.__camera.calls.length),0);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();assert.deepEqual(await page.evaluate(()=>window.__camera.calls[0]),{audio:false,video:{facingMode:{exact:'environment'}}});assert.equal(await page.locator('video').evaluate(v=>v.videoWidth>0&&!v.paused&&v.muted&&v.playsInline),true);assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await shot(page,'camera-live');await page.getByRole('button',{name:'关闭摄像头',exact:true}).click();assert.equal(await page.evaluate(()=>window.__camera.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))),true);assert.equal(await page.locator('video').evaluate(v=>v.srcObject),null);assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)}finally{await context.close()}
+  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');assert.equal(await page.evaluate(()=>window.__camera.calls.length),0);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).waitFor();assert.deepEqual(await page.evaluate(()=>window.__camera.calls[0]),{audio:false,video:{facingMode:{exact:'environment'}}});assert.equal(await page.locator('video').evaluate(v=>v.videoWidth>0&&!v.paused&&v.muted&&v.playsInline),true);assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await shot(page,'camera-live');await page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).click();assert.equal(await page.evaluate(()=>window.__camera.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))),true);assert.equal(await page.locator('video').evaluate(v=>v.srcObject),null);assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)}finally{await context.close()}
  })
  await test('Camera delayed permission: cancel / navigation release late streams, prevent duplicate requests',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support');await page.evaluate(()=>window.__camera.pending=true);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'取消开启',exact:true}).click();assert.equal(await page.getByRole('button',{name:'开启摄像头',exact:true}).isDisabled(),true);await page.evaluate(()=>window.__resolveCamera());await page.waitForFunction(()=>window.__camera.stops===1);assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('link',{name:'首页',exact:true}).click();await page.evaluate(()=>window.__resolveCamera());await page.waitForFunction(()=>window.__camera.stops===2);assert.equal(await page.locator('video').count(),0);await page.getByRole('link',{name:'进入协助',exact:true}).click();await page.getByRole('button',{name:'开启摄像头',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),2);assert.equal(await page.getByRole('button',{name:'开启摄像头',exact:true}).count(),1)}finally{await context.close()}
+  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await page.evaluate(()=>window.__camera.pending=true);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'取消开启，左上',exact:true}).click();assert.equal(await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).isDisabled(),true);await page.evaluate(()=>window.__resolveCamera());await page.waitForFunction(()=>window.__camera.stops===1);assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('link',{name:'返回上一步，左下',exact:true}).click();await page.evaluate(()=>window.__resolveCamera());await page.waitForFunction(()=>window.__camera.stops===2);assert.equal(await page.locator('video').count(),0);await page.getByRole('link',{name:'本机摄像头，右上',exact:true}).click();await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),2);assert.equal(await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).count(),1)}finally{await context.close()}
  })
  await test('Camera releases on route leave, pagehide and interrupted track; does not auto-restart',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support');await enable(page);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.getByRole('link',{name:'首页',exact:true}).click();await page.waitForFunction(()=>window.__camera.stops===1);await page.getByRole('link',{name:'进入协助',exact:true}).click();assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await page.getByRole('button',{name:'开启摄像头',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),2);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.evaluate(()=>window.__camera.streams.at(-1).getTracks()[0].dispatchEvent(new Event('ended')));await page.getByText('摄像头预览已中断。需要时请重新开启。',{exact:true}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),3)}finally{await context.close()}
+  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await enable(page);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).waitFor();await page.getByRole('link',{name:'返回上一步，左下',exact:true}).click();await page.waitForFunction(()=>window.__camera.stops===1);await page.getByRole('link',{name:'本机摄像头，右上',exact:true}).click();assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).waitFor();await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),2);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).waitFor();await page.evaluate(()=>window.__camera.streams.at(-1).getTracks()[0].dispatchEvent(new Event('ended')));await page.getByText('摄像头预览已中断。需要时请重新开启。',{exact:true}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),3)}finally{await context.close()}
  })
  await test('Background visibility stops preview without resuming and stale speech callbacks cannot restart audio',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support');await enable(page);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.evaluate(()=>{window.__oldEnd=window.__speech.active?.onend;Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'))});await page.getByRole('button',{name:'开启摄像头',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),1);assert.equal(await page.evaluate(()=>window.__speech.active),null);await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:false,configurable:true});document.dispatchEvent(new Event('visibilitychange'));window.__oldEnd?.()});assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);assert.equal(await page.evaluate(()=>window.__speech.active),null);assert.equal(await page.locator('.voice-control').getAttribute('aria-pressed'),'false')}finally{await context.close()}
+  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await enable(page);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).waitFor();await page.evaluate(()=>{window.__oldEnd=window.__speech.active?.onend;Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'))});await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),1);assert.equal(await page.evaluate(()=>window.__speech.active),null);await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:false,configurable:true});document.dispatchEvent(new Event('visibilitychange'));window.__oldEnd?.()});assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);assert.equal(await page.evaluate(()=>window.__speech.active),null);await pad(page,'位置与语音').click();await pad(page,'启用 Ringo 语音').waitFor()}finally{await context.close()}
  })
  await test('Camera permission / occupied / absent / playback errors and explicit default-camera fallback',async()=>{
   for(const[name,text]of [['NotAllowedError','摄像头权限未获允许。'],['NotReadableError','摄像头可能被占用'],['UnknownError','预览未能启动']]){
-   const{context,page}=await session({camera:true});try{await at(page,'/support');await page.evaluate(name=>window.__camera.reject=name,name);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByText(text,{exact:false}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),1)}finally{await context.close()}
+   const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await page.evaluate(name=>window.__camera.reject=name,name);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByText(text,{exact:false}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),1)}finally{await context.close()}
   }
-  const s=await session({camera:true});try{await at(s.page,'/support');await s.page.evaluate(()=>window.__camera.reject='OverconstrainedError');await s.page.getByRole('button',{name:'开启摄像头',exact:true}).click();await s.page.getByRole('button',{name:'使用默认摄像头',exact:true}).waitFor();assert.equal(await s.page.evaluate(()=>window.__camera.calls.length),1);await shot(s.page,'camera-fallback');await s.page.evaluate(()=>{window.__camera.reject=null;window.__camera.facing='user'});await s.page.getByRole('button',{name:'使用默认摄像头',exact:true}).click();await s.page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();assert.deepEqual(await s.page.evaluate(()=>window.__camera.calls[1]),{audio:false,video:true});assert.match(await s.page.locator('#camera-status').innerText(),/系统选择/);await s.page.getByRole('button',{name:'关闭摄像头',exact:true}).click();await s.page.evaluate(()=>window.__camera.rejectPlay=true);await s.page.getByRole('button',{name:'开启摄像头',exact:true}).click();await s.page.getByText('预览未能启动，请重新开启摄像头。',{exact:true}).first().waitFor();assert.equal(await s.page.evaluate(()=>window.__camera.stops),2)}finally{await s.context.close()}
+  const s=await session({camera:true});try{await at(s.page,'/support?view=camera');await s.page.evaluate(()=>window.__camera.reject='OverconstrainedError');await s.page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await s.page.getByRole('button',{name:'使用默认摄像头，左上',exact:true}).waitFor();assert.equal(await s.page.evaluate(()=>window.__camera.calls.length),1);await shot(s.page,'camera-fallback');await s.page.evaluate(()=>{window.__camera.reject=null;window.__camera.facing='user'});await s.page.getByRole('button',{name:'使用默认摄像头，左上',exact:true}).click();await s.page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).waitFor();assert.deepEqual(await s.page.evaluate(()=>window.__camera.calls[1]),{audio:false,video:true});assert.match(await s.page.locator('.pad-cell').first().innerText(),/系统选择/);await s.page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).click();await s.page.evaluate(()=>window.__camera.rejectPlay=true);await s.page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await s.page.getByText('预览未能启动，请重新开启摄像头。',{exact:true}).first().waitFor();assert.equal(await s.page.evaluate(()=>window.__camera.stops),2)}finally{await s.context.close()}
  })
  await test('Camera insecure-origin and unsupported API feedback before any permission request',async()=>{
-  for(const kind of ['insecure','unsupported']){const{context,page}=await session({camera:true});try{await at(page,'/support');await page.evaluate(kind=>{if(kind==='insecure')Object.defineProperty(window,'isSecureContext',{value:false,configurable:true});else Object.defineProperty(navigator,'mediaDevices',{value:undefined,configurable:true})},kind);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByText(kind==='insecure'?'当前地址不支持摄像头，请使用受信任的安全连接打开。':'当前浏览器不支持摄像头预览。',{exact:true}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),0)}finally{await context.close()}}
+  for(const kind of ['insecure','unsupported']){const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await page.evaluate(kind=>{if(kind==='insecure')Object.defineProperty(window,'isSecureContext',{value:false,configurable:true});else Object.defineProperty(navigator,'mediaDevices',{value:undefined,configurable:true})},kind);await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByText(kind==='insecure'?'当前地址不支持摄像头，请使用受信任的安全连接打开。':'当前浏览器不支持摄像头预览。',{exact:true}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),0)}finally{await context.close()}}
  })
  await test('Chromium native getUserMedia integration with generated camera (no physical camera)',async()=>{
-  const fake=await chromium.launch({channel,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});try{const ctx=await fake.newContext({viewport:{width:390,height:844}}),page=await ctx.newPage();await at(page,'/support');await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'使用默认摄像头',exact:true}).or(page.getByRole('button',{name:'关闭摄像头',exact:true})).waitFor();if(await page.getByRole('button',{name:'使用默认摄像头',exact:true}).isVisible())await page.getByRole('button',{name:'使用默认摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();assert.equal(await page.locator('video').evaluate(v=>v.srcObject.getAudioTracks().length),0);assert.equal(await page.locator('video').evaluate(v=>v.videoWidth>0&&!v.paused),true);await shot(page,'native-generated-camera');await page.locator('video').evaluate(v=>window.__qaNativeStream=v.srcObject);await page.getByRole('link',{name:'首页',exact:true}).click();await page.waitForFunction(()=>window.__qaNativeStream.getTracks().every(t=>t.readyState==='ended'));await ctx.close()}finally{await fake.close()}
- })
- await test('Existing device / activities persistence, legacy migration, storage failures and locale are retained',async()=>{
-  const{context,page}=await session({seed:{[LK]:'en-US',[OLD]:[{id:'metro-elevator',templateId:'metro-elevator',schemaVersion:2,savedAt:'2026-11-03T00:00:00Z'}]}});try{await at(page,'/memories');await page.getByRole('button',{name:'移除常用操作：电梯按钮辨认'}).waitFor();await page.getByRole('button',{name:'添加倒水到常用操作',exact:true}).click();assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).items[0].source,AK),'legacy');await page.reload();await page.getByRole('button',{name:'移除常用操作：倒水'}).click();await page.getByRole('link',{name:'设备',exact:true}).click();await page.getByRole('button',{name:'查找设备',exact:true}).click();await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor();await page.getByRole('link',{name:'首页',exact:true}).click();assert.equal(await page.locator('.connected-battery').innerText(),'85%');await page.reload();assert.equal(await page.locator('.connected-battery').innerText(),'85%');assert.equal(await page.evaluate(k=>localStorage.getItem(k),LK),'en-US');assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN')}finally{await context.close()}
-  const s=await session({block:AK});try{await at(s.page,'/memories');await s.page.getByRole('button',{name:'添加倒水到常用操作',exact:true}).click();await s.page.getByText('未能保存更改。',{exact:false}).first().waitFor();assert.equal(await s.page.evaluate(k=>localStorage.getItem(k),AK),null)}finally{await s.context.close()}
- })
- await test('axe WCAG A/AA semantics, modal keyboard / focus return, camera states and six routes',async()=>{
-  const{context,page}=await session({camera:true});try{for(const route of ['/','/home','/device','/support','/trusted','/memories']){await at(page,route);await audit(page,route);await shot(page,route==='/'?'welcome':route.slice(1))}const trigger=page.getByRole('button',{name:'了解倒水操作',exact:true}).first();await trigger.click();await audit(page,'reader-lesson');for(let i=0;i<5;i++){await page.keyboard.press('Tab');assert.equal(await page.evaluate(()=>!!document.activeElement.closest('dialog')),true)}await page.getByRole('button',{name:'开始练习',exact:true}).click();await audit(page,'reader-practice');await page.keyboard.press('Escape');await page.waitForTimeout(70);assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);await page.locator('.voice-control').click();await audit(page,'mode-settings');await page.keyboard.press('Escape');await at(page,'/support');await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await audit(page,'camera-playing');await page.getByRole('button',{name:'关闭摄像头',exact:true}).click()}finally{await context.close()}
- })
- await test('Mobile / enlarged text / landscape: original navigation, circles, targets and no overflow',async()=>{
-  const{context,page}=await session({camera:true,context:{isMobile:true,hasTouch:true}});try{
-   for(const width of [320,360,390,412,480]){await page.setViewportSize({width,height:844});for(const route of ['/','/home','/device','/support','/trusted','/memories']){await at(page,route);const found=await issues(page);report.layouts.push({width,route,font:'100%',issues:found});assert.deepEqual(found,[])}await at(page,'/support');await page.getByRole('button',{name:'开启摄像头',exact:true}).tap();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();assert.deepEqual(await issues(page),[]);await shot(page,'camera-'+width)}
-   for(const width of [320,390]){await page.setViewportSize({width,height:844});for(const route of ['/','/home','/device','/support','/trusted','/memories']){await at(page,route);await page.evaluate(()=>document.documentElement.style.fontSize='200%');const found=await issues(page);report.layouts.push({width,route,font:'200%',issues:found});assert.deepEqual(found,[])}await page.locator('.voice-control').tap();assert.deepEqual(await issues(page),[]);await shot(page,'mode-large-'+width);await page.keyboard.press('Escape')}
-   await page.setViewportSize({width:844,height:390});await at(page,'/support');assert.deepEqual(await issues(page),[]);report.layouts.push({width:844,height:390,route:'/support',issues:[]})
-   const files=['src/App.tsx','src/pages/Pages.tsx','src/components/UI.tsx','src/components/CameraPreview.tsx','src/hooks/useCameraPreview.ts'];const src=(await Promise.all(files.map(f=>fs.readFile(path.join(project,f),'utf8')))).join('\n');assert.doesNotMatch(src,/<(?:div|span|section)[^>]*onClick|onTouch|onDoubleClick|tabIndex=\{[1-9]/);assert.doesNotMatch(src,/MediaRecorder|RTCPeerConnection|toDataURL|fetch\(/)
-  }finally{await context.close()}
+  const fake=await chromium.launch({channel,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});try{const ctx=await fake.newContext({viewport:{width:390,height:844}}),page=await ctx.newPage();await at(page,'/support?view=camera');await page.getByRole('button',{name:'开启摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'使用默认摄像头，左上',exact:true}).or(page.getByRole('button',{name:'关闭摄像头，左上',exact:true})).waitFor();if(await page.getByRole('button',{name:'使用默认摄像头，左上',exact:true}).isVisible())await page.getByRole('button',{name:'使用默认摄像头，左上',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头，左上',exact:true}).waitFor();assert.equal(await page.locator('video').evaluate(v=>v.srcObject.getAudioTracks().length),0);assert.equal(await page.locator('video').evaluate(v=>v.videoWidth>0&&!v.paused),true);await shot(page,'native-generated-camera');await page.locator('video').evaluate(v=>window.__qaNativeStream=v.srcObject);await page.getByRole('link',{name:'返回上一步，左下',exact:true}).click();await page.waitForFunction(()=>window.__qaNativeStream.getTracks().every(t=>t.readyState==='ended'));await ctx.close()}finally{await fake.close()}
  })
  await browser.close();report.passed=report.tests.every(t=>t.status==='passed')&&report.runtimeErrors.length===0;await fs.writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({passed:report.passed,tests:report.tests.length,axe:report.axe.length,layouts:report.layouts.length,runtimeErrors:report.runtimeErrors}));if(!report.passed)process.exitCode=1
 }
