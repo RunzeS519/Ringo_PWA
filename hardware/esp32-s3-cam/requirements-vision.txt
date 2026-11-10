@@ -1,0 +1,8 @@
+mediapipe==1.2.2
+ultralytics==8.4.155
+opencv-python
+numpy
+requests
+torch>=2.2
+transformers>=4.52,<5
+huggingface-hub>=0.33
