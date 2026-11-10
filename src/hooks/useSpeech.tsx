@@ -7,7 +7,7 @@ export const VOICE_KEY = 'ringo.voice-guidance.v1'
 export const MODE_KEY = 'ringo.speech-mode.v1'
 export type SpeechMode = 'reader' | 'ringo'
 function readEnabled(){try{const mode=localStorage.getItem(MODE_KEY);return mode?mode==='ringo':localStorage.getItem(VOICE_KEY)==='on'}catch{return false}}
-export type GuidanceEvent = { id: string; key: TranslationKey; priority: 10 | 20 | 25 | 30; topic?: string; manual?: boolean }
+export type GuidanceEvent = { id: string; key: TranslationKey; priority: 10 | 20 | 25 | 30; topic?: string; manual?: boolean; text?: string }
 type QueuedEvent = GuidanceEvent & { expiresAt:number }
 export function chooseVoice(voices: SpeechSynthesisVoice[], locale: Locale) {
   return voices.filter(v => /^(zh(?:[-_](CN|SG|TW|Hans(?:-CN)?|Hant(?:-TW)?))?|cmn(?:-CN|-TW)?)$/i.test(v.lang))
@@ -36,6 +36,7 @@ function useController() {
   const routeLocale=useRef(locale)
   const routeSerial=useRef(0)
   const voices=useRef<SpeechSynthesisVoice[]>([])
+  const quiet=useRef(false)
   const pumpRef=useRef<()=>void>(()=>{})
   const supported=typeof window!=='undefined'&&'speechSynthesis'in window&&'SpeechSynthesisUtterance'in window
   const clearCurrent=useCallback(()=>{
@@ -48,7 +49,7 @@ function useController() {
     clearCurrent();queue.current=[];armedRef.current=false;setArmed(false);setError(reason)
   },[clearCurrent])
   const pump=useCallback(()=>{
-    if(current.current||!queue.current.length)return
+    if(quiet.current||current.current||!queue.current.length)return
     queue.current=queue.current.filter(event=>enabledRef.current&&armedRef.current&&event.expiresAt>Date.now())
     if(!queue.current.length)return
     if(!supported){suspend('voice.unsupported');return}
@@ -58,7 +59,7 @@ function useController() {
     const event=queue.current.shift()!
     const token=++generation.current
     try{
-      const speech=new SpeechSynthesisUtterance(translate(localeRef.current,event.key))
+      const speech=new SpeechSynthesisUtterance(event.text??translate(localeRef.current,event.key))
       speech.lang=localeRef.current;speech.voice=voice;speech.rate=1
       current.current={event,speech};setPhase('starting')
       const fail=()=>{if(generation.current===token)suspend('voice.error')}
@@ -75,12 +76,12 @@ function useController() {
   },[supported,suspend])
   pumpRef.current=pump
   const publish=useCallback((event:GuidanceEvent)=>{
-    if(current.current?.event.key===event.key&&current.current.event.topic===event.topic)return
+    if(current.current?.event.key===event.key&&current.current.event.topic===event.topic&&current.current.event.text===event.text)return
     if(seen.current.has(event.id))return
     seen.current.add(event.id)
     if(seen.current.size>200)seen.current.delete(seen.current.values().next().value!)
     // Reader mode is a hard gate, including explicit lesson/replay requests.
-    if(!enabledRef.current||!armedRef.current)return
+    if(quiet.current||!enabledRef.current||!armedRef.current)return
     const startsTask=event.priority===20||event.manual
     if(startsTask){queue.current=[];clearCurrent()}
     queue.current=queue.current.filter(e=>e.key!==event.key||e.topic!==event.topic)
@@ -91,10 +92,10 @@ function useController() {
     queue.current.push({...event,expiresAt:Date.now()+(event.priority===30?45000:15000)});queue.current.sort((a,b)=>b.priority-a.priority);queue.current=queue.current.slice(0,6)
     pumpRef.current()
   },[clearCurrent])
-  const route=useCallback((key:TranslationKey,signature:string)=>{
+  const route=useCallback((key:TranslationKey,signature:string,text?:string)=>{
     if(routeSignature.current===signature)return
     if(routeLocale.current!==localeRef.current){routeLocale.current=localeRef.current;clearCurrent();queue.current=[]}
-    page.current={id:'page:'+signature+':'+ ++routeSerial.current,key,priority:10}
+    page.current={id:'page:'+signature+':'+ ++routeSerial.current,key,text,priority:10}
     routeSignature.current=signature
     queue.current=queue.current.filter(e=>e.priority===30)
     if(current.current&&current.current.event.priority<30)clearCurrent()
@@ -128,16 +129,16 @@ function useController() {
     return()=>{window.speechSynthesis.removeEventListener('voiceschanged',load);document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',leave);window.removeEventListener('storage',sync);clearCurrent();queue.current=[]}
   },[supported,suspend,clearCurrent])
   const manualSerial=useRef(0)
-  const speakOnce=useCallback((key:TranslationKey,topic:string)=>{if(!enabledRef.current||!armedRef.current)return;setError(null);publish({id:'manual:'+ ++manualSerial.current,key,topic,priority:25,manual:true})},[publish])
+  const speakOnce=useCallback((key:TranslationKey,topic:string,text?:string)=>{if(!enabledRef.current||!armedRef.current)return;setError(null);publish({id:'manual:'+ ++manualSerial.current,key,topic,text,priority:25,manual:true})},[publish])
   const stopTopic=useCallback((topic:string)=>{queue.current=queue.current.filter(event=>event.topic!==topic);if(current.current?.event.topic===topic)clearCurrent();pumpRef.current()},[clearCurrent])
   const cancelSecondary=useCallback(()=>{
     queue.current=queue.current.filter(event=>event.priority===30)
     if(current.current&&current.current.event.priority<30)clearCurrent()
     pumpRef.current()
   },[clearCurrent])
-  return {mode:(enabled?'ringo':'reader') as SpeechMode,enabled,armed,active:enabled&&armed,phase,error,preferenceError,publish,route,activate,disable,replay,cancelSecondary,speakOnce,stopTopic,activeTopic:current.current?.event.topic??null}
+  const muteInput=useCallback((value:boolean)=>{quiet.current=value;if(value){clearCurrent();queue.current=[]}},[clearCurrent])
+  return {muteInput,mode:(enabled?'ringo':'reader') as SpeechMode,enabled,armed,active:enabled&&armed,phase,error,preferenceError,publish,route,activate,disable,replay,cancelSecondary,speakOnce,stopTopic,activeTopic:current.current?.event.topic??null}
 }
 const SpeechContext=createContext<ReturnType<typeof useController>|null>(null)
 export function SpeechProvider({children}:{children:ReactNode}){const speech=useController();return <SpeechContext.Provider value={speech}>{children}</SpeechContext.Provider>}
 export function useSpeech(){const speech=useContext(SpeechContext);if(!speech)throw new Error('SpeechProvider required');return speech}
-

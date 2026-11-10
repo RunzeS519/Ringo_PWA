@@ -1,9 +1,15 @@
 import type { CSSProperties, ReactNode } from 'react'
 
-export type IconName = 'audio' | 'home' | 'device' | 'people' | 'volunteer' | 'back' | 'chevron' | 'search' | 'edit' | 'book' | 'memory' | 'cameraOff' | 'micOff' | 'call' | 'requests' | 'settings' | 'bell' | 'check' | 'user' | 'elevator' | 'washer' | 'key'
+export type IconName = 'mic' | 'play' | 'stop' | 'share' | 'pair' | 'repeat' | 'audio' | 'home' | 'device' | 'people' | 'volunteer' | 'back' | 'chevron' | 'search' | 'edit' | 'book' | 'memory' | 'cameraOff' | 'micOff' | 'call' | 'requests' | 'settings' | 'bell' | 'check' | 'user' | 'elevator' | 'washer' | 'key'
 
 export function Icon({ name, size = 24, className, style }: { name: IconName; size?: number; className?: string; style?: CSSProperties }) {
   const shapes: Record<IconName, ReactNode> = {
+    mic: <><rect x="8" y="2" width="8" height="13" rx="4"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v4m-4 0h8"/></>,
+    play: <path d="m6 3 15 9-15 9Z"/>,
+    stop: <rect x="4" y="4" width="16" height="16" rx="2"/>,
+    share: <><path d="M12 15V2m-5 5 5-5 5 5M4 13v8h16v-8"/></>,
+    pair: <><path d="m8 8 3-3a5 5 0 0 1 7 7l-2 2M16 16l-3 3a5 5 0 0 1-7-7l2-2m1.5 4.5 5-5" /></>,
+    repeat: <><path d="M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6m-5 5a8 8 0 0 0 14 4l3-3m0 6v-6h-6" /></>,
     audio: <><path d="M2 9h5l6-5v16l-6-5H2Z" /><path d="M17 6q9 6 0 12" /></>,
     home: <><path d="m2 11 10-8 10 8M5 10v12h14V10" /></>,
     device: <><rect x="4" y="2" width="16" height="21" rx="3" /><path d="M9 17h6" /></>,
