@@ -6,7 +6,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from finger_target import ObjectTarget, first_pointed_object, index_finger_ray, tof_association
+from finger_target import (ObjectTarget, first_pointed_object, index_finger_ray,
+                           single_visible_object, tof_association)
+from target_geometry import Mapping
+from vision_depth_demo import Interaction, draw_overlay
 
 
 class FingerTargetTests(unittest.TestCase):
@@ -44,6 +47,26 @@ class FingerTargetTests(unittest.TestCase):
         self.assertEqual(tof_association(target, (50, 50), 20, True)[0], "box_match")
         self.assertEqual(tof_association(target, (25, 50), 20, True)[0], "candidate")
         self.assertEqual(tof_association(target, (5, 50), 20, True)[0], "outside")
+
+    def test_object_fallback_requires_one_clear_segmented_target(self):
+        mask = np.zeros((100, 100), dtype=bool)
+        mask[20:60, 20:60] = True
+        cup = ObjectTarget("cup", 0.9, (20, 20, 40, 40), mask)
+        self.assertIs(single_visible_object([cup]), cup)
+        self.assertIsNone(single_visible_object([cup, cup]))
+        self.assertIsNone(single_visible_object([ObjectTarget("cup", 0.4, cup.box, mask)]))
+        self.assertIsNone(single_visible_object([
+            ObjectTarget("tiny", 0.9, (20, 20, 5, 5), np.zeros_like(mask))]))
+
+    def test_object_only_mode_does_not_issue_directional_haptic_guidance(self):
+        frame = np.zeros((200, 200, 3), dtype=np.uint8)
+        mask = np.zeros((200, 200), dtype=bool)
+        mask[40:120, 50:130] = True
+        cup = ObjectTarget("cup", 0.9, (50, 40, 80, 80), mask)
+        instruction = draw_overlay(frame, [cup], None, None, None, 0,
+                                   Mapping.approximate(200, 200, 60, "right"),
+                                   Interaction(), auto_target=cup)
+        self.assertEqual(instruction, "NO TARGET")
 
 
 if __name__ == "__main__":

@@ -74,6 +74,20 @@ def first_pointed_object(ray: FingerRay, objects: list[ObjectTarget],
     return None
 
 
+def single_visible_object(objects: list[ObjectTarget],
+                          min_confidence: float = 0.50) -> ObjectTarget | None:
+    """Fallback target when no finger hit exists and exactly one object is clear."""
+    if len(objects) != 1:
+        return None
+    target = objects[0]
+    if target.confidence < min_confidence:
+        return None
+    height, width = target.mask.shape
+    if np.count_nonzero(target.mask) < max(100, round(height * width * 0.005)):
+        return None
+    return target
+
+
 def tof_association(target: ObjectTarget, aim: tuple[float, float] | None,
                     cone_radius_px: float, calibrated: bool) -> tuple[str, float]:
     """Report candidate/covered status for a projected TOF optical footprint.

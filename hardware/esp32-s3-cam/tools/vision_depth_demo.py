@@ -12,7 +12,8 @@ import numpy as np
 import requests
 
 from target_geometry import Mapping, fit_mapping
-from finger_target import FingerRay, ObjectTarget, PointingHit, first_pointed_object, tof_association
+from finger_target import (FingerRay, ObjectTarget, PointingHit, first_pointed_object,
+                           single_visible_object, tof_association)
 from vision_models import VisionModels
 from mono_depth import RelativeDepthModel, colourize_relative_depth, estimate_target_depth
 
@@ -178,6 +179,7 @@ def draw_overlay(
     mapping: Mapping,
     interaction: Interaction,
     relative_depth: np.ndarray | None = None,
+    auto_target: ObjectTarget | None = None,
 ) -> str:
     height, width = frame.shape[:2]
     aim = mapping.project(distance_mm) if distance_mm is not None else None
@@ -218,17 +220,20 @@ def draw_overlay(
     if hit is not None:
         cv2.circle(frame, hit.pixel, 7, (255, 0, 255), 2)
 
-    target_obj: ObjectTarget | None = hit.target if hit else None
+    target_obj: ObjectTarget | None = hit.target if hit else auto_target
+    auto_selected = hit is None and auto_target is not None
     if interaction.selected_box is not None:
         x, y, w, h = interaction.selected_box
         mask = np.zeros((height, width), dtype=bool)
         mask[max(0, y):min(height, y + h), max(0, x):min(width, x + w)] = True
         target_obj = ObjectTarget("manual region", 1.0, interaction.selected_box, mask)
+        auto_selected = False
     target = target_obj.box if target_obj else None
     target_distance: int | None = None
     if target:
         x, y, w, h = target
-        instruction = alignment_instruction(target, frame.shape, guidance_point)
+        instruction = ("NO TARGET" if auto_selected else
+                       alignment_instruction(target, frame.shape, guidance_point))
         association, _coverage = tof_association(
             target_obj, aim, mapping.cone_radius_px(distance_mm) if aim else 0.0,
             mapping.calibrated)
@@ -241,13 +246,16 @@ def draw_overlay(
         cv2.rectangle(frame, (x, y), (x + w, y + h), colour, 2)
         if aim:
             cv2.line(frame, tuple(round(q) for q in aim), (x + w // 2, y + h // 2), colour, 2)
-        status = instruction if instruction != "ALIGNED" else (
-            "ALIGNED / TOF BOX MATCH" if target_distance is not None else
-            "ALIGNED / TOF CANDIDATE" if association == "candidate" else
-            "ALIGNED / RANGE NOT ATTRIBUTED")
-        if depth_reading and depth_reading.mode == "mono_estimate":
-            status += " / MONO ESTIMATE"
-        status = f"{target_obj.label}: {status}"
+        if auto_selected:
+            status = f"AUTO OBJECT: {target_obj.label} / NO FINGER GUIDANCE"
+        else:
+            status = instruction if instruction != "ALIGNED" else (
+                "ALIGNED / TOF BOX MATCH" if target_distance is not None else
+                "ALIGNED / TOF CANDIDATE" if association == "candidate" else
+                "ALIGNED / RANGE NOT ATTRIBUTED")
+            if depth_reading and depth_reading.mode == "mono_estimate":
+                status += " / MONO ESTIMATE"
+            status = f"{target_obj.label}: {status}"
         status_colour = colour
         if target_distance is not None:
             cv2.putText(frame, f"{target_obj.label}: TOF {target_distance} mm", (x, max(115, y - 12)),
@@ -263,7 +271,8 @@ def draw_overlay(
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 220, 0), 2, cv2.LINE_AA)
     else:
         instruction = "NO TARGET"
-        status = "POINT INDEX FINGER OR DRAG TARGET BOX"
+        status = ("OBJECTS DETECTED / POINT OR DRAG TO SELECT" if objects else
+                  "POINT INDEX FINGER OR DRAG TARGET BOX")
 
     drag = interaction.drag_box()
     if drag:
@@ -352,6 +361,8 @@ def main() -> int:
     parser.add_argument("--side", choices=("left", "right"), default="right",
                         help="Starting side of TOF window as seen from camera view")
     parser.add_argument("--calibrate", action="store_true", help="Start in calibration mode")
+    parser.add_argument("--preview", action="store_true",
+                        help="Run vision preview before TOF geometry calibration")
     parser.add_argument("--object-conf", type=float, default=0.35,
                         help="Minimum object segmentation confidence")
     parser.add_argument("--no-depth", action="store_true",
@@ -376,7 +387,10 @@ def main() -> int:
             needs_calibration = not Mapping.load(CALIBRATION_PATH).calibrated
         except (OSError, ValueError, TypeError, KeyError):
             pass
-    interaction = Interaction(calibration_mode=args.calibrate or needs_calibration)
+    interaction = Interaction(calibration_mode=args.calibrate or
+                              (needs_calibration and not args.preview))
+    if needs_calibration and args.preview and not args.calibrate:
+        print("Preview mode: TOF geometry is approximate; target millimetres require calibration")
     mapping: Mapping | None = None
     objects: list[ObjectTarget] = []
     frame_index = 0
@@ -413,12 +427,15 @@ def main() -> int:
             interaction.distance_mm = mm
             ray = None
             hit = None
+            auto_target = None
             relative_depth = None
             if not interaction.calibration_mode:
                 ray = models.detect_hand(frame)
                 objects = models.detect_objects(frame)
                 if ray is not None:
                     hit = first_pointed_object(ray, objects, width, height)
+                if hit is None:
+                    auto_target = single_visible_object(objects)
                 if depth_model is not None:
                     relative_depth = depth_model.infer(frame)
 
@@ -430,7 +447,7 @@ def main() -> int:
                 fps_frames = 0
 
             instruction = draw_overlay(frame, objects, ray, hit, mm, fps, mapping,
-                                       interaction, relative_depth)
+                                       interaction, relative_depth, auto_target)
             haptic.submit(instruction)
             cv2.imshow("ESP32 Vision + TOF Depth", frame)
             if relative_depth is not None:
