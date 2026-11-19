@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { TaskPad } from '../components/TaskPad'
+import { ActionButton, ReadButton, Screen } from '../components/Screen'
 import { useVoiceNote } from '../hooks/useVoiceNote'
 import { useSpeech } from '../hooks/useSpeech'
 import { useTasks } from '../state/Tasks'
@@ -38,7 +38,7 @@ export function Feedback({ note }: { note: ReturnType<typeof useVoiceNote> }) {
     const link = document.createElement('a'); link.href = url; link.download = file.name; link.click()
     setDelivery('已请求保存音频文件。'); alert('已请求保存音频文件，可自行转发。')
   }
-  function recordAgain() { setQuery({}, { replace: true }); void note.start() }
+  function recordAgain() { audio.current?.pause(); setQuery({}, { replace: true }); void note.start() }
   async function deliver() {
     if (!file) return
     audio.current?.pause()
@@ -49,28 +49,26 @@ export function Feedback({ note }: { note: ReturnType<typeof useVoiceNote> }) {
   }
   const capture = note.phase === 'recording' || note.phase === 'requesting' || note.phase === 'finishing'
   const review = !!file && !capture && (note.phase === 'ready' || ['review','share','more'].includes(query.get('view') ?? ''))
-  const share = review && query.get('view') === 'share'
   const duration = '原声 · ' + (note.clip?.seconds ?? 0) + ' 秒'
-  const finishPlayback = () => { setPlaying(false); speech.muteInput(false) }
+  const finishPlayback = () => { setPlaying(false); if (!capture) speech.muteInput(false) }
   return <>
     <audio hidden ref={audio} src={url || undefined} onPlay={() => setPlaying(true)} onPause={finishPlayback} onEnded={finishPlayback}/>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{note.message}</span>
-    {review && query.get('view') === 'more' ? <TaskPad title="保存或重录" intro="保存后，即使刷新网页也能保留音频。" back="/feedback?view=share"
-      first={{ label: '保存音频', detail: delivery || '下载到本机', icon: 'share', press: save }}
-      second={{ label: '重新录音', detail: '录好再替换上一段', icon: 'mic', press: recordAgain }}/>
-    : share ? <TaskPad title="处理录音" intro="保存或分享由你决定。重新录音成功后才替换原声。" back="/feedback"
-      first={{ label: canShare ? '分享原声' : '保存音频', detail: delivery || (canShare ? '自行选择接收人' : '保存后可自行转发'), icon: 'share', press: () => { void deliver() } }}
-      second={canShare ? { label: '保存或重录', detail: '下载原声或重新录音', icon: 'mic', to: '/feedback?view=more' } :
-        { label: '重新录音', detail: '成功后替换上一段', icon: 'mic', press: recordAgain }}/>
-    : review ? <TaskPad title="回听反馈" intro={duration + '。录音保留在这次打开的网页里。'} onHelp={() => audio.current?.pause()}
-      first={{ label: playing ? '停止回听' : '回听原声', detail: duration, icon: playing ? 'stop' : 'play', press: () => { void listen() } }}
-      second={{ label: '处理录音', detail: '刷新前可保存或分享', icon: 'share', to: '/feedback?view=share', press: () => audio.current?.pause() }}/>
-    : <TaskPad title="语音反馈" intro={note.message} onHelp={note.stop} exitDetail={capture ? '离开会停止录音' : undefined}
-      first={{ label: note.phase === 'recording' ? '结束录音' : note.phase === 'requesting' ? '取消开启' : note.phase === 'finishing' ? '整理录音' : '开始录音',
-        detail: note.message, icon: capture ? 'stop' : 'mic', disabled: note.phase === 'finishing' || (note.waiting && !capture),
-        press: capture ? note.stop : () => { if (query.has('view')) setQuery({}, { replace: true }); void note.start() } }}
-      second={{ label: file && !capture ? '回听上一段' : capture ? '录音状态' : '录音说明', icon: file && !capture ? 'play' : 'audio',
-        detail: '本机录制 · 自行分享', to: file && !capture ? '/feedback?view=review' : undefined,
-        press: file && !capture ? undefined : () => { alert(capture ? note.message : '左上开始或结束录音。录完可以回听，只有你主动分享才会交给其他人。') } }}/> }
+    <Screen title="语音反馈">
+      <ReadButton text={review ? duration + '。刷新前请保存或分享。' : note.message}/>
+      <ActionButton primary label={review ? playing ? '停止回听' : '回听原声' : note.phase === 'recording' ? '结束录音' : note.phase === 'requesting' ? '取消开启' : note.phase === 'finishing' ? '整理录音' : '开始录音'}
+        icon={review ? playing ? 'stop' : 'play' : capture ? 'stop' : 'mic'}
+        disabled={note.phase === 'finishing' || (note.waiting && !capture)}
+        press={review ? () => { void listen() } : capture ? note.stop : recordAgain}/>
+      {review ? <>
+        <ActionButton label={canShare ? '分享原声' : '保存音频'} detail={canShare ? '自行选择接收人' : '下载后可自行转发'} icon="share" press={() => { void deliver() }}/>
+        {canShare && <ActionButton label="保存音频" detail="下载到本机" icon="share" press={save}/>}
+        <ActionButton label="重新录音" detail="录好后才替换上一段" icon="mic" press={recordAgain}/>
+        {delivery && <ReadButton text={delivery}/>}
+      </> : <>
+        {!capture && file && <ActionButton label="回听上一段" icon="play" press={() => setQuery({ view: 'review' }, { replace: true })}/>}
+        <ReadButton text={capture ? '离开页面会停止录音。录音只在本机，分享由你决定。' : '录完可以回听，分享由你决定。'}/>
+      </>}
+    </Screen>
   </>
 }
