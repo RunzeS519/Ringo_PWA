@@ -16,6 +16,9 @@ from finger_target import (FingerRay, ObjectTarget, PointingHit, first_pointed_o
                            single_visible_object, tof_association)
 from vision_models import VisionModels
 from mono_depth import RelativeDepthModel, colourize_relative_depth, estimate_target_depth
+from speech_output import (FoundState, SpeechObservation, SpeechPolicy,
+                           VoiceCommands, WindowsSpeech)
+from voice_dialogue import TargetDialogue
 
 
 CALIBRATION_PATH = Path(__file__).with_name("tof_camera_calibration.json")
@@ -96,7 +99,8 @@ class HapticGuide:
                 command = self._command
             now = time.monotonic()
             repeat_after = 1.5 if command == "aligned" else 0.7
-            if command != sent_command or (command != "off" and now - sent_at >= repeat_after):
+            if command != sent_command or (command not in {"off", "aligned"} and
+                                           now - sent_at >= repeat_after):
                 try:
                     response = session.get(self.url, params={"cmd": command}, timeout=0.35)
                     response.raise_for_status()
@@ -180,6 +184,7 @@ def draw_overlay(
     interaction: Interaction,
     relative_depth: np.ndarray | None = None,
     auto_target: ObjectTarget | None = None,
+    speech_observations: list[SpeechObservation] | None = None,
 ) -> str:
     height, width = frame.shape[:2]
     aim = mapping.project(distance_mm) if distance_mm is not None else None
@@ -242,6 +247,17 @@ def draw_overlay(
                          if relative_depth is not None else None)
         if association == "box_match":
             target_distance = distance_mm
+        if speech_observations is not None:
+            estimated_mm = (depth_reading.millimetres
+                            if depth_reading and depth_reading.mode == "mono_estimate" else None)
+            centre_x = (x + w / 2) / width
+            position = ("左侧" if centre_x < 0.4 else
+                        "右侧" if centre_x > 0.6 else "中央")
+            speech_observations.append(SpeechObservation(
+                target_obj.label,
+                target_distance if target_distance is not None else estimated_mm,
+                target_distance is None and estimated_mm is not None,
+                position))
         colour = (0, 255, 0) if target_distance is not None else (255, 180, 0)
         cv2.rectangle(frame, (x, y), (x + w, y + h), colour, 2)
         if aim:
@@ -369,6 +385,10 @@ def main() -> int:
                         help="Disable the monocular depth model for faster visual debugging")
     parser.add_argument("--depth-size", type=int, default=392,
                         help="Depth model input size (multiple of 14, default 392)")
+    parser.add_argument("--no-speech", action="store_true",
+                        help="Disable PC voice announcements")
+    parser.add_argument("--no-voice-control", action="store_true",
+                        help="Start detection immediately without microphone commands")
     args = parser.parse_args()
     stream_url = f"http://{args.host}:81/stream"
     distance_url = f"http://{args.host}/distance"
@@ -379,8 +399,19 @@ def main() -> int:
 
     distance = DistanceReader(distance_url)
     haptic = HapticGuide(haptic_url)
+    speech = None if args.no_speech else WindowsSpeech()
+    speech_policy = SpeechPolicy()
+    voice = None if args.no_voice_control else VoiceCommands()
+    dialogue = TargetDialogue()
+    found_state = FoundState()
+    detecting = voice is None
+    search_notice_at = time.monotonic()
     distance.start()
     haptic.start()
+    if speech is not None:
+        speech.start()
+    if voice is not None:
+        voice.start()
     needs_calibration = True
     if CALIBRATION_PATH.exists():
         try:
@@ -401,6 +432,8 @@ def main() -> int:
     print(f"Video: {stream_url}")
     print(f"Depth: {distance_url}")
     print(f"Haptic: {haptic_url}")
+    print(f"PC speech: {'off' if speech is None else 'Windows system voice'}")
+    print("Voice dialogue: ask 杯子在哪里 / 它多远 / 再说一遍 / 停止寻找")
     print(f"Monocular depth: {'off' if depth_model is None else 'Depth Anything V2 Small, relative inverse depth'}")
     print("Point your index finger at a detected object, or drag a box for small targets.")
     print("C: calibrate, M: flip TOF side, S: fit/save, U: undo, X: clear manual target, Q: quit")
@@ -408,6 +441,26 @@ def main() -> int:
     cv2.setMouseCallback("ESP32 Vision + TOF Depth", interaction.mouse)
     try:
         for frame in iter_mjpeg_frames(stream_url):
+            if voice is not None:
+                for command in voice.poll():
+                    if command.startswith("HEARD:"):
+                        utterance = command[6:]
+                        previous_target = dialogue.target
+                        reply = dialogue.handle(utterance)
+                        if reply.action in {"search", "stop"}:
+                            detecting = dialogue.target is not None
+                        if previous_target != dialogue.target or reply.action == "stop":
+                            found_state.reset()
+                            speech_policy = SpeechPolicy()
+                            search_notice_at = time.monotonic()
+                            haptic.submit("NO TARGET")
+                            interaction.selected_box = None
+                        if reply.phrase and speech is not None:
+                            speech.submit(reply.phrase)
+                        if reply.action != "ignore":
+                            print(f"Voice: {utterance} -> {reply.action} {dialogue.target}")
+                    elif command != "READY":
+                        print(f"Voice control: {command}")
             height, width = frame.shape[:2]
             if mapping is None:
                 if CALIBRATION_PATH.exists():
@@ -429,15 +482,19 @@ def main() -> int:
             hit = None
             auto_target = None
             relative_depth = None
-            if not interaction.calibration_mode:
+            if detecting and not interaction.calibration_mode:
                 ray = models.detect_hand(frame)
                 objects = models.detect_objects(frame)
+                selectable = ([obj for obj in objects if obj.label == dialogue.target]
+                              if voice is not None else objects)
                 if ray is not None:
-                    hit = first_pointed_object(ray, objects, width, height)
+                    hit = first_pointed_object(ray, selectable, width, height)
                 if hit is None:
-                    auto_target = single_visible_object(objects)
+                    auto_target = single_visible_object(selectable)
                 if depth_model is not None:
                     relative_depth = depth_model.infer(frame)
+            else:
+                objects = []
 
             now = time.monotonic()
             elapsed = now - fps_started
@@ -446,9 +503,35 @@ def main() -> int:
                 fps_started = now
                 fps_frames = 0
 
+            speech_observations: list[SpeechObservation] = []
             instruction = draw_overlay(frame, objects, ray, hit, mm, fps, mapping,
-                                       interaction, relative_depth, auto_target)
-            haptic.submit(instruction)
+                                       interaction, relative_depth, auto_target,
+                                       speech_observations)
+            if detecting and not interaction.calibration_mode:
+                selected_label = speech_observations[0].label if speech_observations else None
+                if voice is not None and selected_label != dialogue.target:
+                    selected_label = None
+                found_state.observe(selected_label)
+                haptic.submit("ALIGNED" if found_state.found else "NO TARGET")
+                if voice is not None and found_state.found and speech_observations:
+                    dialogue.last_observation = speech_observations[0]
+            else:
+                found_state.reset()
+                haptic.submit("NO TARGET")
+            if speech is not None and detecting and not interaction.calibration_mode:
+                phrase = speech_policy.observe(
+                    speech_observations[0] if speech_observations else None, now)
+                if phrase:
+                    speech.submit(phrase)
+                    if voice is not None and speech_observations:
+                        dialogue.remember(speech_observations[0], phrase)
+                    search_notice_at = now
+                elif not found_state.found and now - search_notice_at >= 8.0:
+                    speech.submit("尚未找到目标，请调整方向")
+                    search_notice_at = now
+            if not detecting:
+                cv2.putText(frame, "ASK: WHERE IS THE CUP?", (12, 125),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 255), 2, cv2.LINE_AA)
             cv2.imshow("ESP32 Vision + TOF Depth", frame)
             if relative_depth is not None:
                 depth_visual = colourize_relative_depth(relative_depth)
@@ -486,6 +569,10 @@ def main() -> int:
                 interaction.selected_box = None
     finally:
         models.close()
+        if speech is not None:
+            speech.stop()
+        if voice is not None:
+            voice.stop()
         haptic.stop()
         distance.stop()
         cv2.destroyAllWindows()
