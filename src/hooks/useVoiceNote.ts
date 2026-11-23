@@ -24,7 +24,8 @@ export function useVoiceNote() {
     if (preparing.current) { release(preparing.current); preparing.current = null }
     const current = recorder.current
     if (current && current.state !== 'inactive') {
-      current.stop(); release(current.stream); setPhase('finishing'); setMessage('正在整理录音。')
+      current.stop(); release(current.stream); speech.muteInput(false)
+      setPhase('finishing'); setMessage('正在整理录音。')
     } else if (pending.current && !current) {
       ++version.current; speech.muteInput(false); setPhase('idle'); setMessage('已取消。若权限窗口仍打开，请先关闭它。')
     }
