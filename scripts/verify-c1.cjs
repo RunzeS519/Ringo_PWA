@@ -7,8 +7,8 @@ const project=path.resolve(__dirname,'..'),output=path.join(project,'artifacts/s
 const VK='ringo.voice-guidance.v1',AK='ringo.activities.v1',OLD='ringo.demo.memories.v1',DK='ringo.presentation.device.v1',LK='ringo.language.v1'
 const report={generatedAt:new Date().toISOString(),tests:[],layouts:[],axe:[],runtimeErrors:[],browsers:{},limits:['Web Speech and permission-error scenarios mocked; audible speech not verified','No iPhone, iOS Safari, VoiceOver or TalkBack device testing']};let browser
 async function test(name,fn){try{await fn();report.tests.push({name,status:'passed'});console.log('PASS',name)}catch(e){report.tests.push({name,status:'failed',error:e.stack});console.error('FAIL',name,e.message)}}
-async function session(options={}){
- const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce',...options.context})
+async function session(options={}, driver=browser){
+ const context=await driver.newContext({viewport:{width:390,height:844},reducedMotion:'reduce',...options.context})
  await context.addInitScript(({seed,block,unsupported})=>{
   if(!/^https?:$/.test(location.protocol))return
   if(!localStorage.getItem('qa.seeded')){for(const[k,v]of Object.entries(seed||{}))localStorage.setItem(k,typeof v==='string'?v:JSON.stringify(v));localStorage.setItem('qa.seeded','1')}
@@ -87,6 +87,8 @@ async function main(){
    }
    await action(page,'连接设备').focus();await page.keyboard.press('Enter');await page.waitForURL('**/device')
    await page.waitForFunction(()=>document.activeElement.textContent==='设备连接')
+   await page.keyboard.press('Tab')
+   assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'返回首页')
    await action(page,'查找设备').click();await action(page,'取消查找').click()
    await action(page,'重新查找').click();await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor()
    await page.getByRole('button',{name:/设备状态.*85%/}).click();assert.match(await page.locator('.task-announcements').innerText(),/85%/)
@@ -111,6 +113,46 @@ async function main(){
    assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
   }finally{await context.close()}
  })
+ await test('Page return moves focus directly to the originating button',async()=>{
+  const {context,page}=await session()
+  try {
+   await at(page,'/home')
+   await action(page,'请求协助').click()
+   await action(page,'本机摄像头').click()
+   const back=action(page,'返回请求协助')
+   await back.focus()
+   await page.evaluate(()=>{
+    window.returnFocus=[]
+    document.addEventListener('focusin',event=>window.returnFocus.push(event.target.getAttribute('aria-label')||event.target.textContent))
+   })
+   await page.keyboard.press('Enter')
+   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='本机摄像头')
+   assert.deepEqual(await page.evaluate(()=>window.returnFocus),['本机摄像头'])
+   await page.goBack()
+   await page.waitForURL('**/home')
+   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='请求协助')
+   await page.goForward()
+   await page.waitForURL('**/support')
+   await page.waitForFunction(()=>document.activeElement.textContent==='请求协助')
+   await action(page,'返回首页').click()
+   await action(page,'语音设置').click()
+   await action(page,'选择身份').click()
+   await action(page,'亲友协助者').click()
+   await action(page,'返回选择身份').click()
+   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='亲友协助者')
+   await action(page,'返回语音设置').click()
+   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='选择身份')
+   await at(page,'/support?view=camera')
+   await action(page,'返回请求协助').click()
+   await page.waitForURL('**/support')
+   await page.goBack()
+   await page.waitForURL('**/settings')
+   await at(page,'/home')
+   await action(page,'日常练习').click();await action(page,'练习倒水').click()
+   await action(page,'返回首页').click();await page.waitForURL('**/home')
+   await page.goBack();await page.waitForURL('**/settings')
+  }finally{await context.close()}
+ })
  await test('Optional web speech opt-in, readable instructions and cross-tab opt-out',async()=>{
   const {context,page}=await session()
   try{
@@ -126,7 +168,7 @@ async function main(){
  await test('Legacy saved activities and connection persist; storage errors remain readable',async()=>{
   const {context,page}=await session({seed:{[LK]:'en-US',[OLD]:[{id:'metro-elevator',templateId:'metro-elevator',schemaVersion:2,savedAt:'2026-11-03T00:00:00Z'}]}})
   try{
-   await at(page,'/memories');assert.equal(await page.locator('.action-button').first().getAttribute('aria-label'),'练习电梯按钮辨认')
+   await at(page,'/memories');assert.equal(await page.locator('.screen-content .action-button').first().getAttribute('aria-label'),'练习电梯按钮辨认')
    await action(page,'练习电梯按钮辨认').click();await action(page,'移出常用').waitFor()
    await action(page,'练习倒水').click();await action(page,'加入常用').click()
    assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).items[0].source,AK),'legacy')
@@ -171,7 +213,7 @@ async function main(){
  await test('Native microphone and MediaRecorder with generated audio: entry, playback, save/share, background stop',async()=>{
   const fake=await chromium.launch({channel,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
   try{
-   const ctx=await fake.newContext({viewport:{width:390,height:844}}),page=await ctx.newPage()
+   const {context:ctx,page}=await session({},fake)
    await page.addInitScript(()=>{const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async constraints=>{window.micArgs=constraints;window.mic=await original(constraints);return window.mic}})
    await at(page,'/feedback');assert.equal(await page.evaluate(()=>!!window.mic),false)
    await action(page,'返回首页').click();await action(page,'语音反馈').click()
@@ -201,12 +243,50 @@ async function main(){
    const previousClip=await page.locator('audio').getAttribute('src')
    await page.evaluate(()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('Denied','NotAllowedError')};document.querySelector('audio').loop=true})
    await action(page,'回听原声').click();await action(page,'停止回听').waitFor()
+   await page.locator('.is-primary').evaluate(button=>{
+    window.primaryFocus=[]
+    button.addEventListener('focus',()=>window.primaryFocus.push(button.getAttribute('aria-label')))
+   })
    await action(page,'重新录音').click();await page.getByText(/麦克风权限被拒绝/).first().waitFor()
    assert.equal(await page.locator('audio').evaluate(audio=>audio.paused),true)
-   await action(page,'回听上一段').click();await action(page,'回听原声').waitFor()
+   assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'开始录音')
+   const recordFocus=await page.evaluate(()=>window.primaryFocus.splice(0))
+   assert.equal(recordFocus.length,1)
+   assert.ok(['取消开启','开始录音'].includes(recordFocus[0]))
+   await action(page,'回听上一段').click();await action(page,'停止回听').waitFor()
+   assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'停止回听')
+   assert.deepEqual(await page.evaluate(()=>window.primaryFocus),['停止回听'])
    assert.equal(await page.locator('audio').getAttribute('src'),previousClip)
-   await action(page,'返回首页').click();await action(page,'语音反馈').click();await action(page,'回听原声').waitFor()
+   await action(page,'返回首页').click();await action(page,'语音设置').click();await action(page,'启用 Ringo 语音').click()
+   await action(page,'返回首页').click();await action(page,'语音反馈').click()
+   await page.locator('audio').evaluate(audio=>{audio.loop=true})
+   await action(page,'回听原声').click();await action(page,'停止回听').waitFor()
+   await action(page,'返回首页').click()
+   await page.waitForFunction(()=>window.__speech.active?.text==='Ringo。')
    await ctx.close()
+  }finally{await fake.close()}
+ })
+ await test('Leaving during recording releases the microphone before optional home guidance',async()=>{
+  const fake=await chromium.launch({channel,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+  try {
+   const {context,page}=await session({},fake)
+   await at(page,'/home');await enable(page)
+   await page.waitForFunction(()=>window.__speech.active?.text==='Ringo。')
+   await page.evaluate(()=>{
+    const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia=async constraints=>(window.mic=await get(constraints))
+    const speak=window.speechSynthesis.speak
+    window.homeTrackStates=[]
+    window.speechSynthesis.speak=utterance=>{
+     if(utterance.text==='Ringo。')window.homeTrackStates.push(window.mic.getAudioTracks()[0].readyState)
+     speak(utterance)
+    }
+   })
+   await action(page,'语音反馈').click();await action(page,'结束录音').waitFor()
+   await action(page,'返回首页').click()
+   await page.waitForFunction(()=>window.__speech.active?.text==='Ringo。')
+   assert.deepEqual(await page.evaluate(()=>window.homeTrackStates),['ended'])
+   await context.close()
   }finally{await fake.close()}
  })
  await test('Accessibility tree and screenshots at each task depth',async()=>{

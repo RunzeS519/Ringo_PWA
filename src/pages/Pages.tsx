@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { ActionButton, ReadButton, Screen } from '../components/Screen'
 import { CameraPreview } from '../components/CameraPreview'
 import { useI18n } from '../i18n'
@@ -11,7 +11,7 @@ import { activityTemplates } from '../data/activities'
 import type { ActivityId } from '../data/activities'
 
 export function Welcome() {
-  return <Screen title="选择身份">
+  return <Screen title="选择身份" back="/settings" backLabel="返回语音设置">
     <ActionButton label="Ringo 用户" icon="user" to="/home"/>
     <ActionButton label="亲友协助者" icon="people" to="/trusted"/>
   </Screen>
@@ -54,7 +54,7 @@ export function Support() {
 export function TrustedConnection() {
   const assistance = useAssistance(), { connection } = useDeviceFinder()
   const status = (connection ? connection.name + '，电量 ' + connection.battery + '%。' : '尚未连接 Ringo 设备。') + '当前没有协助请求。'
-  return <Screen title="亲友协助" back="/support">
+  return <Screen title="亲友协助" back="/welcome" backLabel="返回选择身份">
     <ReadButton label="请求状态" text={status}/>
     <ActionButton label={assistance.callState === 'connecting' ? '正在联系杰米' : '呼叫杰米'} detail="演示流程，不会拨出电话" icon="call" primary
       press={assistance.connectJamie} disabled={assistance.callState === 'connecting'}/>
@@ -70,6 +70,7 @@ const rehearsals: Record<ActivityId, string> = {
 }
 const ids = Object.keys(activityTemplates) as ActivityId[]
 export function MyMemories() {
+  const { state } = useLocation()
   const [query, setQuery] = useSearchParams(), activities = useActivities(), { t } = useI18n(), { notify } = useTasks()
   const stored = activities.store.items.map(item => item.id)
   const order = [...stored, ...ids.filter(id => !stored.includes(id))]
@@ -78,7 +79,7 @@ export function MyMemories() {
     {order.map(id => <ActionButton key={id} label={'练习' + t(activityTemplates[id].name)} icon="repeat"
       detail={selected === id ? rehearsals[id] : stored.includes(id) ? '常用事项' : undefined} selected={selected === id}
       press={() => {
-        setQuery({ item: id }, { replace: true })
+        setQuery({ item: id }, { replace: true, state })
         notify('activity.practiceCue', 20, 'practice', t(activityTemplates[id].name) + '。' + rehearsals[id])
       }}/>)}
     {selected && <div className="screen-footer"><ActionButton label={stored.includes(selected) ? '移出常用' : '加入常用'} icon="book"
