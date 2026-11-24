@@ -1,0 +1,3 @@
+vosk==0.3.45
+websockets>=14,<17
+edge-tts>=7,<8

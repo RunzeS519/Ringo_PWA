@@ -58,7 +58,7 @@ class FingerTargetTests(unittest.TestCase):
         self.assertIsNone(single_visible_object([
             ObjectTarget("tiny", 0.9, (20, 20, 5, 5), np.zeros_like(mask))]))
 
-    def test_object_only_mode_does_not_issue_directional_haptic_guidance(self):
+    def test_unique_object_can_guide_camera_without_finger(self):
         frame = np.zeros((200, 200, 3), dtype=np.uint8)
         mask = np.zeros((200, 200), dtype=bool)
         mask[40:120, 50:130] = True
@@ -66,7 +66,7 @@ class FingerTargetTests(unittest.TestCase):
         instruction = draw_overlay(frame, [cup], None, None, None, 0,
                                    Mapping.approximate(200, 200, 60, "right"),
                                    Interaction(), auto_target=cup)
-        self.assertEqual(instruction, "NO TARGET")
+        self.assertEqual(instruction, "MOVE UP-LEFT")
 
 
 if __name__ == "__main__":

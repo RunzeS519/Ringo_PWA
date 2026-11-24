@@ -1,19 +1,17 @@
 #include <Arduino.h>
-#include <Wire.h>
 #include <WiFi.h>
 #include <esp_camera.h>
 #include <esp_http_server.h>
 
 #include "camera_pins.h"
+#include "audio_link.h"
+#include "network_config.h"
 
 namespace {
 constexpr char kApName[] = "ESP32-RING-DEMO";
 constexpr char kApPassword[] = "esp32cam";
 constexpr int kTofRxPin = 1;  // TOF TXD -> ESP32 RX
 constexpr int kTofTxPin = 2;  // TOF RXD -> ESP32 TX
-constexpr int kHapticSdaPin = 21;
-constexpr int kHapticSclPin = 14;
-constexpr uint8_t kDrv2605Address = 0x5A;
 constexpr uint32_t kTofPollIntervalMs = 200;
 constexpr uint32_t kTofBaudRates[] = {115200, 38400, 9600};
 
@@ -29,10 +27,10 @@ size_t tofFrameLength = 0;
 size_t tofBaudIndex = 0;
 uint32_t tofBaudChangedAtMs = 0;
 uint32_t tofRxByteCount = 0;
+uint32_t lastTofFrameLogAtMs = 0;
 bool tofBaudLocked = false;
 bool useBroadcastAddress = false;
 uint8_t tofConsecutiveFrames = 0;
-bool hapticOnline = false;
 
 const char kIndexHtml[] PROGMEM = R"HTML(
 <!doctype html><html lang="zh-CN"><head>
@@ -43,9 +41,11 @@ main{max-width:900px;margin:auto;padding:18px}img{width:100%;height:auto;border-
 .pill{display:inline-block;padding:6px 12px;border-radius:999px;background:#173b2b;color:#74edae}
 </style></head><body><main><h1>ESP32-S3-CAM</h1>
 <p><span class="pill">摄像头在线</span> <span class="pill" id="tof">测距等待中</span></p>
-<img src="http://192.168.4.1:81/stream" alt="摄像头实时画面">
+<img id="stream" alt="摄像头实时画面">
 <p>距离为传感器视场内目标的测量值，单位为毫米。</p>
 <script>
+document.getElementById('stream').src =
+  `${location.protocol}//${location.hostname}:81/stream`;
 async function refreshDistance(){
   try{
     const r=await fetch('/distance',{cache:'no-store'}),d=await r.json();
@@ -76,83 +76,16 @@ esp_err_t distanceHandler(httpd_req_t* req) {
   return httpd_resp_sendstr(req, json);
 }
 
-bool drvWrite(uint8_t reg, uint8_t value) {
-  Wire.beginTransmission(kDrv2605Address);
-  Wire.write(reg);
-  Wire.write(value);
-  return Wire.endTransmission() == 0;
-}
-
-bool startHaptic() {
-  Wire.begin(kHapticSdaPin, kHapticSclPin, 100000);
-  Wire.beginTransmission(kDrv2605Address);
-  if (Wire.endTransmission() != 0) return false;
-
-  bool ok = true;
-  ok &= drvWrite(0x01, 0x00);  // Internal trigger, leave standby.
-  ok &= drvWrite(0x03, 0x01);  // ERM waveform library 1.
-  ok &= drvWrite(0x1A, 0xB6);  // ERM feedback mode.
-  ok &= drvWrite(0x1D, 0xA0);  // Closed-loop operation.
-  return ok;
-}
-
-bool playHapticClick() {
-  if (!hapticOnline) return false;
-  bool ok = true;
-  ok &= drvWrite(0x04, 1);     // Strong click, effect 1.
-  ok &= drvWrite(0x05, 0);     // End waveform sequence.
-  ok &= drvWrite(0x0C, 1);     // GO.
-  if (!ok) hapticOnline = false;
-  return ok;
-}
-
-bool playHapticPattern(const uint8_t* sequence, size_t length) {
-  if (!hapticOnline || length == 0 || length > 8) return false;
-  bool ok = drvWrite(0x0C, 0);  // Stop any previous sequence.
-  for (size_t index = 0; index < 8; ++index) {
-    ok &= drvWrite(static_cast<uint8_t>(0x04 + index),
-                   index < length ? sequence[index] : 0);
-  }
-  ok &= drvWrite(0x0C, 1);
-  if (!ok) hapticOnline = false;
-  return ok;
-}
-
-esp_err_t hapticHandler(httpd_req_t* req) {
-  char query[64]{};
-  char command[16] = "click";
-  if (httpd_req_get_url_query_len(req) > 0 &&
-      httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
-    httpd_query_key_value(query, "cmd", command, sizeof(command));
-  }
-
-  bool ok = false;
-  if (strcmp(command, "off") == 0) {
-    ok = hapticOnline && drvWrite(0x0C, 0);
-  } else if (strcmp(command, "left") == 0) {
-    const uint8_t pattern[] = {1};                         // One click.
-    ok = playHapticPattern(pattern, sizeof(pattern));
-  } else if (strcmp(command, "right") == 0) {
-    const uint8_t pattern[] = {1, 0x86, 1};                // Two clicks.
-    ok = playHapticPattern(pattern, sizeof(pattern));
-  } else if (strcmp(command, "up") == 0) {
-    const uint8_t pattern[] = {47};                        // One buzz.
-    ok = playHapticPattern(pattern, sizeof(pattern));
-  } else if (strcmp(command, "down") == 0) {
-    const uint8_t pattern[] = {47, 0x86, 47};              // Two buzzes.
-    ok = playHapticPattern(pattern, sizeof(pattern));
-  } else if (strcmp(command, "aligned") == 0) {
-    const uint8_t pattern[] = {1, 0x84, 1, 0x84, 1};       // Confirmation.
-    ok = playHapticPattern(pattern, sizeof(pattern));
-  } else {
-    ok = playHapticClick();
-  }
+esp_err_t identityHandler(httpd_req_t* req) {
+  const String mac = WiFi.macAddress();
+  const String suffix = mac.substring(mac.length() - 5);
+  char json[128];
+  snprintf(json, sizeof(json),
+    "{\"type\":\"ringo-esp32-s3-cam\",\"protocol\":1,\"name\":\"Ringo-%c%c%c%c\"}",
+    suffix[0], suffix[1], suffix[3], suffix[4]);
   httpd_resp_set_type(req, "application/json");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-  char response[64];
-  snprintf(response, sizeof(response), "{\"ok\":%s,\"cmd\":\"%s\"}",
-           ok ? "true" : "false", command);
-  return httpd_resp_sendstr(req, response);
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_sendstr(req, json);
 }
 
 esp_err_t streamHandler(httpd_req_t* req) {
@@ -248,7 +181,7 @@ bool startCamera() {
 
 bool startWebServer() {
   httpd_config_t webConfig = HTTPD_DEFAULT_CONFIG();
-  webConfig.max_uri_handlers = 4;
+  webConfig.max_uri_handlers = 3;
   webConfig.stack_size = 8192;
   if (httpd_start(&webServer, &webConfig) != ESP_OK) return false;
 
@@ -264,11 +197,11 @@ bool startWebServer() {
   distanceUri.handler = distanceHandler;
   httpd_register_uri_handler(webServer, &distanceUri);
 
-  httpd_uri_t hapticUri{};
-  hapticUri.uri = "/haptic";
-  hapticUri.method = HTTP_GET;
-  hapticUri.handler = hapticHandler;
-  httpd_register_uri_handler(webServer, &hapticUri);
+  httpd_uri_t identityUri{};
+  identityUri.uri = "/identity";
+  identityUri.method = HTTP_GET;
+  identityUri.handler = identityHandler;
+  httpd_register_uri_handler(webServer, &identityUri);
 
   httpd_config_t streamConfig = HTTPD_DEFAULT_CONFIG();
   streamConfig.server_port = 81;
@@ -282,6 +215,36 @@ bool startWebServer() {
   streamUri.method = HTTP_GET;
   streamUri.handler = streamHandler;
   httpd_register_uri_handler(streamServer, &streamUri);
+  return true;
+}
+
+bool startWiFi() {
+  if (RINGO_WIFI_SSID[0] != '\0') {
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+    Serial.printf("Wi-Fi: connecting to phone hotspot %s\n", RINGO_WIFI_SSID);
+    WiFi.begin(RINGO_WIFI_SSID, RINGO_WIFI_PASSWORD);
+    const uint32_t startedAtMs = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - startedAtMs < 20000) {
+      delay(250);
+    }
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.printf("Wi-Fi: connected, IP=%s\n", WiFi.localIP().toString().c_str());
+      return true;
+    }
+    Serial.println("Wi-Fi: phone hotspot unavailable; reverting to device hotspot");
+    WiFi.disconnect(true);
+  }
+
+  WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
+  if (!WiFi.softAP(kApName, kApPassword, 6, false, 4)) {
+    Serial.println("Wi-Fi AP start failed");
+    return false;
+  }
+  Serial.printf("Wi-Fi: device hotspot %s, IP=%s\n", kApName,
+                WiFi.softAPIP().toString().c_str());
   return true;
 }
 
@@ -313,6 +276,13 @@ void acceptTofByte(uint8_t value) {
   if (receivedCrc == modbusCrc16(tofFrame, 5)) {
     latestDistanceMm = (static_cast<uint16_t>(tofFrame[3]) << 8) | tofFrame[4];
     latestDistanceAtMs = millis();
+    if (latestDistanceMm == 0xFFFF &&
+        latestDistanceAtMs - lastTofFrameLogAtMs >= 1000) {
+      Serial.printf("TOF CRC-valid frame: %02X %02X %02X %02X %02X %02X %02X (no target)\n",
+        tofFrame[0], tofFrame[1], tofFrame[2], tofFrame[3], tofFrame[4],
+        tofFrame[5], tofFrame[6]);
+      lastTofFrameLogAtMs = latestDistanceAtMs;
+    }
     if (tofConsecutiveFrames < 3) ++tofConsecutiveFrames;
     if (tofConsecutiveFrames >= 3) tofBaudLocked = true;
   } else {
@@ -358,7 +328,9 @@ void serviceTof() {
     if (now - latestDistanceAtMs < 1000 && latestDistanceMm != 0xFFFF) {
       Serial.printf("TOF distance: %u mm\n", static_cast<unsigned>(latestDistanceMm));
     } else {
-      Serial.printf("TOF distance: invalid/offline (baud=%lu, RX bytes=%lu)\n",
+      Serial.printf("TOF distance: %s (baud=%lu, RX bytes=%lu)\n",
+        now - latestDistanceAtMs < 1000 && latestDistanceMm == 0xFFFF
+          ? "sensor reports 0xFFFF" : "offline/no valid frame",
         static_cast<unsigned long>(kTofBaudRates[tofBaudIndex]),
         static_cast<unsigned long>(tofRxByteCount));
     }
@@ -374,24 +346,12 @@ void setup() {
   delay(1200);
   Serial.println("\nESP32-S3-CAM demo starting...");
 
-  hapticOnline = startHaptic();
-  Serial.printf("DRV2605L: %s (SDA=GPIO%d SCL=GPIO%d, address=0x%02X)\n",
-    hapticOnline ? "online" : "not found", kHapticSdaPin, kHapticSclPin,
-    kDrv2605Address);
-  if (hapticOnline) {
-    playHapticClick();
-    delay(300);
-  }
-
   if (!startCamera()) {
     Serial.println("Check include/camera_pins.h against your board schematic.");
     while (true) delay(1000);
   }
 
-  WiFi.mode(WIFI_AP);
-  WiFi.setSleep(false);
-  if (!WiFi.softAP(kApName, kApPassword, 6, false, 4)) {
-    Serial.println("Wi-Fi AP start failed");
+  if (!startWiFi()) {
     while (true) delay(1000);
   }
 
@@ -400,12 +360,15 @@ void setup() {
     while (true) delay(1000);
   }
 
-  Serial.printf("Wi-Fi: %s  password: %s\n", kApName, kApPassword);
-  Serial.printf("Open: http://%s/\n", WiFi.softAPIP().toString().c_str());
+  const IPAddress address = WiFi.getMode() == WIFI_MODE_STA
+    ? WiFi.localIP() : WiFi.softAPIP();
+  Serial.printf("Open: http://%s/\n", address.toString().c_str());
   Serial.printf("TOF UART1: RX=GPIO%d TX=GPIO%d, 115200 8N1\n", kTofRxPin, kTofTxPin);
+  startAudioLink();
 }
 
 void loop() {
   serviceTof();
+  serviceAudioLink();
   delay(2);
 }

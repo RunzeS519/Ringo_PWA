@@ -71,9 +71,9 @@ async function main(){
    for(const name of ['连接设备，左上','请求协助，右上','练习重复事项，左下','语音反馈，右下']){
     await page.keyboard.press('Tab');assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),name)
    }
-   await page.touchscreen.tap(1,1);await pad(page,'查找设备').click();await pad(page,'取消查找').click()
-   await pad(page,'重新查找').click();await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor()
-   await pad(page,'听设备状态').click();assert.match(await page.locator('.task-announcements').innerText(),/85%/)
+   await page.touchscreen.tap(1,1);await pad(page,'查找设备').click()
+   await page.getByText('尚未配置电脑端设备接口。网页仍可预览，暂不能查找硬件。',{exact:true}).first().waitFor()
+   await pad(page,'听设备状态').click();assert.match(await page.locator('.task-announcements').innerText(),/尚未配置/)
    await pad(page,'返回首页').click();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='连接设备，左上')
    await pad(page,'请求协助').click();await pad(page,'选择联系人').click();await pad(page,'请求志愿者').click()
    assert.match(await page.locator('.task-announcements').innerText(),/志愿者/)
@@ -84,6 +84,34 @@ async function main(){
    await pad(page,'开始练习').click();await pad(page,'重听这一步').click();assert.match(await page.locator('.task-announcements').innerText(),/衣物/)
    await pad(page,'下一步').click();await pad(page,'完成练习').click();await pad(page,'返回首页').click()
    assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
+  }finally{await context.close()}
+ })
+ await test('Device probe cancellation, stale result and loss of presence',async()=>{
+  const {context,page}=await session()
+  try{
+   await at(page,'/device')
+   const states=await page.evaluate(async()=>{
+    const {DeviceSearchController}=await import('/src/services/deviceFinder.ts')
+    const pending=[]
+    const service={available:true,find:signal=>new Promise(resolve=>pending.push({signal,resolve}))}
+    const events=[],controller=new DeviceSearchController(service,state=>events.push(state))
+    const first=controller.start(),cancelSignal=pending[0].signal
+    controller.cancel();pending[0].resolve({name:'Ringo-0374',source:'hardware'});await first
+    const cancelled=controller.state==='cancelled'&&controller.connection===null&&cancelSignal.aborted
+    const second=controller.start();pending[1].resolve({name:'Ringo-0374',source:'hardware'});await second
+    const online=controller.state==='found'&&controller.connection?.name==='Ringo-0374'
+    const retry=controller.start(),clearedOnRetry=controller.connection===null
+    controller.cancel();pending[2].resolve({name:'Ringo-0374',source:'hardware'});await retry
+    const stillOffline=controller.connection===null
+    const third=controller.start();pending[3].resolve({name:'Ringo-0374',source:'hardware'});await third
+    const refresh=controller.refresh();pending[4].resolve('not-found');await refresh
+    const offline=controller.state==='not-found'&&controller.connection===null
+    controller.dispose()
+    return {cancelled,online,clearedOnRetry,stillOffline,offline,events}
+   })
+   assert.equal(states.cancelled,true);assert.equal(states.online,true);assert.equal(states.clearedOnRetry,true)
+   assert.equal(states.stillOffline,true);assert.equal(states.offline,true)
+   assert.deepEqual(states.events,['searching','cancelled','searching','found','searching','cancelled','searching','found','not-found'])
   }finally{await context.close()}
  })
  await test('Ringo speech opt-in, orientation guide, opt-out and cross-tab preference',async()=>{
@@ -97,15 +125,16 @@ async function main(){
    await pad(page,'返回任务').click();assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'位置与语音，右下')
   }finally{await context.close()}
  })
- await test('Stored connection and legacy common activities survive the new navigation; blocked storage is reported',async()=>{
-  const {context,page}=await session({seed:{[LK]:'en-US',[OLD]:[{id:'metro-elevator',templateId:'metro-elevator',schemaVersion:2,savedAt:'2026-11-03T00:00:00Z'}]}})
+ await test('Legacy preset never becomes a live device; common activities survive navigation',async()=>{
+  const {context,page}=await session({seed:{[LK]:'en-US',[DK]:{version:1,source:'preset',name:'Ringo0374',battery:85,connected:true},[OLD]:[{id:'metro-elevator',templateId:'metro-elevator',schemaVersion:2,savedAt:'2026-11-03T00:00:00Z'}]}})
   try{
    await at(page,'/memories');await pad(page,'练习电梯按钮辨认').click();await pad(page,'移出常用').waitFor()
    await pad(page,'返回选项').click();await pad(page,'换个事项').click();await pad(page,'练习倒水').click()
    await pad(page,'加入常用').click();assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).items[0].source,AK),'legacy')
    await page.reload();await pad(page,'移出常用').click()
-   await at(page,'/device');await pad(page,'查找设备').click();await page.getByText(/电量 85%/).first().waitFor()
-   await page.reload();await pad(page,'听设备状态').click();assert.match(await page.locator('.task-announcements').innerText(),/85%/)
+   await at(page,'/device');assert.doesNotMatch(await page.locator('.pad-grid').innerText(),/85%/)
+   await pad(page,'查找设备').click();await page.getByText(/尚未配置电脑端设备接口/).first().waitFor()
+   await page.reload();await pad(page,'听设备状态').click();assert.match(await page.locator('.task-announcements').innerText(),/尚未配置/)
    assert.equal(await page.evaluate(k=>localStorage.getItem(k),LK),'en-US');assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN')
   }finally{await context.close()}
   const blocked=await session({block:AK});try{await at(blocked.page,'/memories?item=clothes&stage=lesson');await pad(blocked.page,'加入常用').click();await blocked.page.getByText(/未能保存更改/).first().waitFor();assert.equal(await blocked.page.evaluate(k=>localStorage.getItem(k),AK),null)}finally{await blocked.context.close()}
@@ -119,7 +148,7 @@ async function main(){
    await page.evaluate(()=>{window.__speech.voices=[{lang:'zh-CN',name:'中文'}];window.__voices()})
    assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
    await enable(page);await pad(page,'查找设备').click();await pad(page,'返回首页').click()
-   await page.waitForFunction(()=>window.__speech.active?.text.includes('已找到设备'))
+   await page.waitForFunction(()=>window.__speech.active?.text.includes('尚未配置'))
    await pad(page,'练习重复事项').click();await page.evaluate(()=>window.__finish())
    await page.waitForFunction(()=>window.__speech.active?.text.includes('重复事项练习'))
   }finally{await context.close()}
