@@ -14,19 +14,19 @@ ESP32-S3-CAM、TOF050F 与语音反馈的原型工程见 [硬件演示与接线�
 
 仓库根目录的 `netlify.toml` 已配置 Node.js 22、`npm run build` 和 `dist` 发布目录，并为 React Router 添加页面回退，直接打开或刷新 `/device` 等内页也能加载网页。Netlify 只发布构建后的前端；电脑端设备桥接、语音与视觉程序仍需在电脑上运行。
 
-要让现有 [测试站点](https://ringowebtest.netlify.app) 跟随 GitHub 更新，由该站点的所有者完成一次连接：
+原来的 [测试站点](https://ringowebtest.netlify.app) 由同学通过他自己的仓库发布。项目负责人应使用自己的 Netlify 账号，从 `RunzeS519/Ringo_PWA` 新建站点，并让它跟随 `voice-test` 更新：
 
-1. 登录 [Netlify 后台](https://app.netlify.com)，打开现有的 `ringowebtest` 项目，进入 **Project configuration → Developer settings → Continuous deployment → Repository → Link repository**。若已经连接仓库，先核对是否为 `RunzeS519/Ringo_PWA`，无须重复连接或创建新站点。
-2. 选择 GitHub，按提示安装或配置 Netlify GitHub App，授予 `RunzeS519/Ringo_PWA` 仓库访问权。若站点所有者不是仓库所有者，需要由仓库所有者或有相应权限的管理员完成授权；可只选择这个仓库，无需开放全部仓库。
-3. 当前测试内容在 `voice-test`，将 **Production branch** 设为 `voice-test`。**Base directory** 和 **Package directory** 留空（前端就在 Git 仓库根目录，本机外层的 `Ringo` 文件夹不是仓库根目录）。**Build command** 为 `npm run build`，**Publish directory** 为 `dist`；构建配置以仓库中的 `netlify.toml` 为准。
+1. 使用自己的账号登录 [Netlify 后台](https://app.netlify.com)，选择 **Add new project → Import a Git repository**（部分界面显示 **Import an existing project**），然后选择 **GitHub**。
+2. 按提示安装或配置 Netlify GitHub App，只授予 `RunzeS519/Ringo_PWA` 仓库访问权，然后在列表中选择这个仓库。
+3. 当前测试内容在 `voice-test`，将 **Branch to deploy / Production branch** 设为 `voice-test`。**Base directory** 和 **Package directory** 留空（前端就在 Git 仓库根目录，本机外层的 `Ringo` 文件夹不是仓库根目录）。**Build command** 为 `npm run build`，**Publish directory** 为 `dist`；构建配置以仓库中的 `netlify.toml` 为准。
 4. 如需真实设备查找，在项目的 **Environment variables** 中配置构建时可用的 `VITE_DEVICE_API_URL`，值为电脑设备桥接服务的受访问控制的 HTTPS 入口；保留已有有效配置。不要填 `localhost`、`127.0.0.1` 或 ESP 的局域网 HTTP 地址。无需设备联调时可以不设此变量，网页会明确提示接口未配置。学校 AI 的 `RINGO_API_KEY` 继续只在电脑端配置，不放入 `VITE_*`。
-5. 保存并触发首次部署，在 **Deploys** 中确认来源分支为 `voice-test`、提交号正确且状态为 **Published**，再打开站点首页及内页验证。
+5. 点击 **Publish / Deploy** 创建站点并触发首次部署，在 **Deploys** 中确认来源分支为 `voice-test`、提交号正确且状态为 **Published**，再打开分配给新站点的 `*.netlify.app` 地址及 `/device` 内页验证。新地址与同学的原站点不同；后续可在 Netlify 设置可用的项目名称。
 
 连接成功后，每次 **push 到 `voice-test`** 都会触发构建，成功后更新同一个网址；仅在电脑本地保存或 commit 不会更新，构建失败时也不会替换线上版本。环境变量变化需要重新部署，`VITE_*` 在构建时写入页面，并非运行时读取。无需额外添加 GitHub Actions、部署令牌或手动上传 `dist`。
 
 其他分支不会自动覆盖这个测试站点。长期发布若改为跟随 `main`，先将前端改动及 `netlify.toml` 合并到 `main`，再在 Netlify 修改 Production branch；其他分支的独立预览可在后台另行开启 Branch deploys，PR 可使用 Deploy Previews。
 
-设置入口与授权流程参考 [Netlify 仓库连接文档](https://docs.netlify.com/build/git-workflows/repo-permissions-linking/) 和 [Vite 部署文档](https://docs.netlify.com/build/frameworks/framework-setup-guides/vite/)。
+设置入口与授权流程参考 [Netlify 从仓库部署文档](https://docs.netlify.com/start/quickstarts/deploy-from-repository/)、[仓库连接文档](https://docs.netlify.com/build/git-workflows/repo-permissions-linking/) 和 [Vite 部署文档](https://docs.netlify.com/build/frameworks/framework-setup-guides/vite/)。
 
 ## 查找真实设备
 
