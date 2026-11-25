@@ -24,22 +24,20 @@ class ObjectTarget:
 class FingerRay:
     tip: tuple[float, float]
     direction: tuple[float, float]
-    pip: tuple[float, float]
 
 
 @dataclass
 class PointingHit:
     target: ObjectTarget
     pixel: tuple[int, int]
-    pixels_from_tip: float
 
 
 def index_finger_ray(landmarks: np.ndarray, width: int, height: int) -> FingerRay | None:
-    """Use MediaPipe landmarks 5/6/7/8; reject a clearly curled finger."""
+    """Use MediaPipe landmarks 5/6/8; reject a clearly curled finger."""
     if landmarks.shape != (21, 2) or not np.all(np.isfinite(landmarks)):
         return None
     pixels = landmarks * np.array([width, height], dtype=float)
-    mcp, pip, dip, tip = pixels[[5, 6, 7, 8]]
+    mcp, pip, tip = pixels[[5, 6, 8]]
     proximal = pip - mcp
     distal = tip - pip
     a, b = np.linalg.norm(proximal), np.linalg.norm(distal)
@@ -51,8 +49,7 @@ def index_finger_ray(landmarks: np.ndarray, width: int, height: int) -> FingerRa
         return None
     # DIP-to-tip has a very short pixel baseline. PIP-to-tip is more stable.
     direction = distal / b
-    return FingerRay(tuple(map(float, tip)), tuple(map(float, direction)),
-                     tuple(map(float, pip)))
+    return FingerRay(tuple(map(float, tip)), tuple(map(float, direction)))
 
 
 def first_pointed_object(ray: FingerRay, objects: list[ObjectTarget],
@@ -70,7 +67,7 @@ def first_pointed_object(ray: FingerRay, objects: list[ObjectTarget],
         hits = [obj for obj in objects if obj.mask.shape == (height, width) and obj.mask[y, x]]
         if hits:
             chosen = max(hits, key=lambda obj: obj.confidence)
-            return PointingHit(chosen, (x, y), float(distance))
+            return PointingHit(chosen, (x, y))
     return None
 
 

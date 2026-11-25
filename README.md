@@ -1,20 +1,39 @@
 # Ringo Web · 全流程四区操作
 
-ESP32-S3-CAM、TOF050F 与振动反馈的原型工程见 [硬件演示与接线说明](hardware/esp32-s3-cam/README.md)。该目录独立于网页演示。
+ESP32-S3-CAM、TOF050F 与语音反馈的原型工程见 [硬件演示与接线说明](hardware/esp32-s3-cam/README.md)。网页通过电脑端服务核验 ESP 在线状态，找到后跳转到 ESP 的局域网页面；视频不经 Ringo 网页转发，识别结果尚未接入网页。
+
+当前运行链路分为两部分：
+
+- `hardware/esp32-s3-cam/src/` 是设备固件，提供摄像头视频、测距和音频连接。
+- `hardware/esp32-s3-cam/tools/voice_server.py` 负责语音识别、AI 回复、语音合成及明确请求的本地记忆；`vision_depth_demo.py` 负责寻物识别和方向引导。两者都在电脑上运行。
+- `src/` 是独立的网页演示界面，设备页通过 `device_bridge.py` 核验在线设备，再打开 ESP 自带的视频页面。网页内的协助、练习和反馈是本地预览流程，不会启动硬件 AI 对话或寻物。
+
+`docs/STAGE_*` 和 `design-reference/` 保留早期设计与验收记录，不代表当前运行入口；日常运行以本文件和硬件说明为准。
 
 首页的四个位置分别进入设备、协助、练习和语音反馈。进入任务后，左上执行当前主操作，右上选择另一项操作，左下返回，右下打开“位置与语音”。屏幕方向改变时顺序不变。每一区都是一个原生按钮或链接，读屏名称包含动作和位置。
 
 ## 本机预览
 
-双击 `Start-Ringo.cmd`，打开 [本机预览](http://127.0.0.1:5181/)。新克隆先执行 `npm ci`。也可以运行 `npm run dev` 使用默认端口 5173。
+新克隆先执行 `npm ci`，再运行 `npm run dev`，打开 [本机预览](http://127.0.0.1:5173/)。
 
-同一 Wi-Fi 下可用 `Start-Ringo-Phone.cmd` 查看页面。手机使用普通局域网 HTTP 地址时，浏览器通常不开放麦克风和摄像头。录音请使用电脑本机预览，或在手机上使用受信任的 HTTPS 地址。[浏览器媒体权限说明](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
+手机访问方式见下方“查找真实设备”。手机使用普通局域网 HTTP 地址时，浏览器通常不开放麦克风和摄像头。录音请使用电脑本机预览，或在手机上使用受信任的 HTTPS 地址。[浏览器媒体权限说明](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
+
+## 查找真实设备
+
+网页未配置设备接口时仍可正常预览，但不会显示虚假的连接和电量。电脑和 ESP 连接同一允许设备互访的热点后：
+
+1. 更新并烧录本仓库的 ESP 固件，确认电脑能打开 `http://<ESP的IP>/identity`，看到 `ringo-esp32-s3-cam` 身份信息。电脑与 ESP 需在允许互访的局域网；ESP IP 可从串口日志查看。
+2. 电脑运行 `py hardware\esp32-s3-cam\tools\device_bridge.py --esp-host <ESP的IP>`。服务只监听电脑本机 `127.0.0.1:2702`，访问 `http://127.0.0.1:2702/device` 可检查结果；在线时会返回已核验的局域网 URL。ESP 重启后 IP 若变化，需按新 IP 重启服务。
+3. 复制 `.env.example` 为 `.env.local`，保持 `VITE_DEVICE_API_URL=/device-api`。电脑本机运行 `npm run dev` 后打开 `http://127.0.0.1:5173/device`；如需手机操作，先从 `ipconfig` 查出电脑在热点中的 IPv4 地址，再运行 `npm run dev -- --host <电脑热点IP>`，手机与电脑同热点并打开 `http://<电脑热点IP>:5173/device`。不要使用 `0.0.0.0`，以免同时监听 VPN 等其他网卡。电脑防火墙需允许该热点网络的 5173 端口。Vite 将 `/device-api` 请求转给只监听本机的服务，不需要让手机直接访问 `2702`。
+4. 点击“查找设备”。核验成功后浏览器自动打开 `http://<ESP的IP>/`；查找失败或取消不会跳转。手机也必须能访问 ESP 的局域网 IP。设备本地页面及视频流均为 HTTP，不要通过公网暴露。
+
+这里的“在线”只说明电脑可以核验设备身份，不代表已经配对、接通语音或启动识别。本地局域网 HTTP 预览不支持手机浏览器的麦克风和本机摄像头权限；设备视频跳转仍可使用。本改动仅在本地工程，不会更新 Netlify。设备关闭或电脑服务离线时，网页其他页面仍可独立使用。
 
 ## 四项任务
 
 | 首页位置 | 操作 |
 |---|---|
-| 左上 · 连接设备 | 左上查找、取消或重新查找演示设备。右上听连接状态与电量。 |
+| 左上 · 连接设备 | 左上查找、取消或重新查找设备；找到后跳转到 ESP 局域网页面。右上听在线状态；未配置电脑接口时明确提示不可用。 |
 | 右上 · 请求协助 | 左上选择亲友或志愿者，右上进入本机摄像头。预览页左上控制开关；离页或切后台会释放视频轨道。 |
 | 左下 · 练习重复事项 | 右上依次切换事项，左上进入。可加入常用事项，开始两步练习，重听当前步骤，或从左下退出。 |
 | 右下 · 语音反馈 | 首页明确提示“进入即录音”。首次点入请求麦克风权限，获得授权后即可说话，左上结束。直接打开反馈网址或刷新不会自行打开麦克风。 |
@@ -23,10 +42,10 @@ ESP32-S3-CAM、TOF050F 与振动反馈的原型工程见 [硬件演示与接线�
 
 使用系统读屏时网站保持静音。需要网站引导时，从任务右下进入“位置与语音”，再选右上“启用 Ringo 语音”。左上可重听任务位置。录音和回听时暂停网站播报。系统读屏的语音由操作系统控制。
 
-设备查找、85% 电量和亲友呼叫属于本地演示。摄像头仅在本机预览，不请求麦克风。语音反馈只请求音频。常用事项、设备演示结果和模式偏好沿用原来的本地存储键，兼容已有数据。
+亲友呼叫仍属于本地演示。摄像头仅在本机预览，不请求麦克风。语音反馈只请求音频。常用事项和模式偏好沿用原来的本地存储键；旧设备演示结果不会恢复为真实在线状态。
 
 ## 验证
 
-启动预览后运行 `npm run typecheck`、`npm run build`、`npm run verify:ui`。自动化复用已有 Playwright、Chrome/Edge 和仓库内 axe。可通过 `RINGO_QA_MODULES` 指定 Playwright 目录，`RINGO_QA_BROWSER=msedge` 选择 Edge，`RINGO_QA_URL` 指定预览地址。
+运行 `npm run typecheck`、`npm run build`、`npm run verify:device`；设备验证脚本会自行启动模拟桥接与浏览器，检查局域网代理、失败、取消和跳转。电脑端测试使用 `py -m unittest discover -s hardware/esp32-s3-cam/tests -p test_device_bridge.py`。旧版页面回归测试可通过 `RINGO_QA_MODULES` 指定 Playwright 目录，`RINGO_QA_BROWSER=msedge` 选择 Edge，`RINGO_QA_URL` 指定预览地址。
 
 结果与实际页面截图保存在 `artifacts/spatial-voice/<browser>/`。设备语音用替身验证调度；音频录制、回听和视频预览使用浏览器生成的媒体源。手机 VoiceOver/TalkBack、系统分享面板、实体麦克风回听和盲人用户任务测试仍需真机完成。此前的 [C1 验收记录](docs/STAGE_C1_REVIEW.md) 保留为历史。

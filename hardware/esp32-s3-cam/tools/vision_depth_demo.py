@@ -1,4 +1,4 @@
-"""ESP32 camera, TOF projection, target selection and haptic guidance demo."""
+"""ESP32 camera, TOF projection, target selection and voice guidance demo."""
 
 from __future__ import annotations
 
@@ -15,10 +15,7 @@ from target_geometry import Mapping, fit_mapping
 from finger_target import (FingerRay, ObjectTarget, PointingHit, first_pointed_object,
                            single_visible_object, tof_association)
 from vision_models import VisionModels
-from mono_depth import RelativeDepthModel, colourize_relative_depth, estimate_target_depth
-from speech_output import (FoundState, SpeechObservation, SpeechPolicy,
-                           VoiceCommands, WindowsSpeech)
-from voice_dialogue import TargetDialogue
+from guidance_link import GuidanceSender
 
 
 CALIBRATION_PATH = Path(__file__).with_name("tof_camera_calibration.json")
@@ -60,62 +57,6 @@ class DistanceReader:
             self._stop.wait(0.10)
 
 
-class HapticGuide:
-    """Send rate-limited direction cues to the ESP32/DRV2605L."""
-
-    def __init__(self, url: str) -> None:
-        self.url = url
-        self._command = "off"
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        self._thread.join(timeout=1.0)
-
-    def submit(self, instruction: str) -> None:
-        command = "off"
-        if instruction == "ALIGNED":
-            command = "aligned"
-        elif instruction.startswith("MOVE "):
-            # Combined instructions are vertical first. Once that axis enters
-            # the dead zone, the horizontal cue automatically takes over.
-            direction = instruction[5:].split("-", 1)[0].lower()
-            if direction in {"left", "right", "up", "down"}:
-                command = direction
-        with self._lock:
-            self._command = command
-
-    def _run(self) -> None:
-        session = requests.Session()
-        sent_command = ""
-        sent_at = 0.0
-        while not self._stop.is_set():
-            with self._lock:
-                command = self._command
-            now = time.monotonic()
-            repeat_after = 1.5 if command == "aligned" else 0.7
-            if command != sent_command or (command not in {"off", "aligned"} and
-                                           now - sent_at >= repeat_after):
-                try:
-                    response = session.get(self.url, params={"cmd": command}, timeout=0.35)
-                    response.raise_for_status()
-                    sent_command = command
-                    sent_at = now
-                except requests.RequestException:
-                    pass
-            self._stop.wait(0.05)
-
-        try:
-            session.get(self.url, params={"cmd": "off"}, timeout=0.2)
-        except requests.RequestException:
-            pass
-
-
 def alignment_instruction(face: tuple[int, int, int, int], frame_shape: tuple[int, ...],
                           aim: tuple[float, float]) -> str:
     x, y, w, h = face
@@ -138,39 +79,15 @@ class Interaction:
     def __init__(self, calibration_mode: bool = False) -> None:
         self.calibration_mode = calibration_mode
         self.samples: list[tuple[float, float, float]] = []
-        self.selected_box: tuple[int, int, int, int] | None = None
-        self._drag_start: tuple[int, int] | None = None
-        self.drag_end: tuple[int, int] | None = None
         self.distance_mm: int | None = None
 
     def mouse(self, event: int, x: int, y: int, flags: int, userdata: object) -> None:
-        if self.calibration_mode:
-            if event == cv2.EVENT_LBUTTONDOWN:
-                if self.distance_mm is None:
-                    print("Calibration sample rejected: TOF distance is invalid or stale")
-                else:
-                    self.samples.append((float(self.distance_mm), float(x), float(y)))
-                    print(f"Sample {len(self.samples)}: {self.distance_mm} mm -> ({x}, {y})")
-            return
-        if event == cv2.EVENT_LBUTTONDOWN:
-            self._drag_start = (x, y)
-            self.drag_end = (x, y)
-        elif event == cv2.EVENT_MOUSEMOVE and self._drag_start is not None:
-            self.drag_end = (x, y)
-        elif event == cv2.EVENT_LBUTTONUP and self._drag_start is not None:
-            x0, y0 = self._drag_start
-            x1, y1 = x, y
-            self._drag_start = None
-            self.drag_end = None
-            if abs(x1 - x0) >= 12 and abs(y1 - y0) >= 12:
-                self.selected_box = (min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
-
-    def drag_box(self) -> tuple[int, int, int, int] | None:
-        if self._drag_start is None or self.drag_end is None:
-            return None
-        x0, y0 = self._drag_start
-        x1, y1 = self.drag_end
-        return min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)
+        if self.calibration_mode and event == cv2.EVENT_LBUTTONDOWN:
+            if self.distance_mm is None:
+                print("Calibration sample rejected: TOF distance is invalid or stale")
+            else:
+                self.samples.append((float(self.distance_mm), float(x), float(y)))
+                print(f"Sample {len(self.samples)}: {self.distance_mm} mm -> ({x}, {y})")
 
 
 def draw_overlay(
@@ -182,9 +99,7 @@ def draw_overlay(
     fps: float,
     mapping: Mapping,
     interaction: Interaction,
-    relative_depth: np.ndarray | None = None,
     auto_target: ObjectTarget | None = None,
-    speech_observations: list[SpeechObservation] | None = None,
 ) -> str:
     height, width = frame.shape[:2]
     aim = mapping.project(distance_mm) if distance_mm is not None else None
@@ -209,7 +124,7 @@ def draw_overlay(
                     (255, 255, 255), 1, cv2.LINE_AA)
         return "NO TARGET"
 
-    status = "POINT INDEX FINGER OR DRAG TARGET BOX"
+    status = "WAITING FOR SEARCH TARGET"
     status_colour = (0, 165, 255)
     for obj in objects:
         x, y, w, h = obj.box
@@ -227,50 +142,27 @@ def draw_overlay(
 
     target_obj: ObjectTarget | None = hit.target if hit else auto_target
     auto_selected = hit is None and auto_target is not None
-    if interaction.selected_box is not None:
-        x, y, w, h = interaction.selected_box
-        mask = np.zeros((height, width), dtype=bool)
-        mask[max(0, y):min(height, y + h), max(0, x):min(width, x + w)] = True
-        target_obj = ObjectTarget("manual region", 1.0, interaction.selected_box, mask)
-        auto_selected = False
     target = target_obj.box if target_obj else None
     target_distance: int | None = None
     if target:
         x, y, w, h = target
-        instruction = ("NO TARGET" if auto_selected else
-                       alignment_instruction(target, frame.shape, guidance_point))
+        instruction = alignment_instruction(target, frame.shape, guidance_point)
         association, _coverage = tof_association(
             target_obj, aim, mapping.cone_radius_px(distance_mm) if aim else 0.0,
             mapping.calibrated)
-        depth_reading = (estimate_target_depth(relative_depth, target_obj.mask, aim,
-                         distance_mm, association, mapping.calibrated)
-                         if relative_depth is not None else None)
         if association == "box_match":
             target_distance = distance_mm
-        if speech_observations is not None:
-            estimated_mm = (depth_reading.millimetres
-                            if depth_reading and depth_reading.mode == "mono_estimate" else None)
-            centre_x = (x + w / 2) / width
-            position = ("左侧" if centre_x < 0.4 else
-                        "右侧" if centre_x > 0.6 else "中央")
-            speech_observations.append(SpeechObservation(
-                target_obj.label,
-                target_distance if target_distance is not None else estimated_mm,
-                target_distance is None and estimated_mm is not None,
-                position))
         colour = (0, 255, 0) if target_distance is not None else (255, 180, 0)
         cv2.rectangle(frame, (x, y), (x + w, y + h), colour, 2)
         if aim:
             cv2.line(frame, tuple(round(q) for q in aim), (x + w // 2, y + h // 2), colour, 2)
         if auto_selected:
-            status = f"AUTO OBJECT: {target_obj.label} / NO FINGER GUIDANCE"
+            status = f"AUTO OBJECT: {target_obj.label} / CAMERA GUIDANCE"
         else:
             status = instruction if instruction != "ALIGNED" else (
                 "ALIGNED / TOF BOX MATCH" if target_distance is not None else
                 "ALIGNED / TOF CANDIDATE" if association == "candidate" else
                 "ALIGNED / RANGE NOT ATTRIBUTED")
-            if depth_reading and depth_reading.mode == "mono_estimate":
-                status += " / MONO ESTIMATE"
             status = f"{target_obj.label}: {status}"
         status_colour = colour
         if target_distance is not None:
@@ -279,21 +171,10 @@ def draw_overlay(
         elif association == "candidate":
             cv2.putText(frame, f"{target_obj.label}: TOF candidate {distance_mm} mm", (x, max(115, y - 12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 190, 255), 2, cv2.LINE_AA)
-        elif depth_reading and depth_reading.mode == "mono_estimate":
-            cv2.putText(frame, f"{target_obj.label}: MONO~ {depth_reading.millimetres} mm", (x, max(115, y - 12)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 220, 0), 2, cv2.LINE_AA)
-        elif depth_reading and depth_reading.mode == "relative":
-            cv2.putText(frame, f"{target_obj.label}: relative {depth_reading.relation}", (x, max(115, y - 12)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 220, 0), 2, cv2.LINE_AA)
     else:
         instruction = "NO TARGET"
-        status = ("OBJECTS DETECTED / POINT OR DRAG TO SELECT" if objects else
-                  "POINT INDEX FINGER OR DRAG TARGET BOX")
+        status = "TARGET NOT SELECTED" if objects else "TARGET NOT VISIBLE"
 
-    drag = interaction.drag_box()
-    if drag:
-        x, y, w, h = drag
-        cv2.rectangle(frame, (x, y), (x + w, y + h), (255, 255, 0), 1)
     distance_text = f"TOF: {distance_mm} mm" if distance_mm is not None else "TOF: INVALID"
     geometry_text = ("GEOMETRY: SAMPLED" if mapping.calibrated else "GEOMETRY: APPROXIMATE")
     if not mapping.intrinsics_calibrated:
@@ -305,7 +186,7 @@ def draw_overlay(
                 (255, 255, 255), 2, cv2.LINE_AA)
     cv2.putText(frame, geometry_text, (16, 87), cv2.FONT_HERSHEY_SIMPLEX, 0.50,
                 (0, 200, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"FPS {fps:.1f} | C: calibrate | X: clear manual | Q: quit", (12, height - 12),
+    cv2.putText(frame, f"FPS {fps:.1f} | C: calibrate | Q: quit", (12, height - 12),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.48, (220, 220, 220), 1, cv2.LINE_AA)
     return instruction
 
@@ -381,37 +262,17 @@ def main() -> int:
                         help="Run vision preview before TOF geometry calibration")
     parser.add_argument("--object-conf", type=float, default=0.35,
                         help="Minimum object segmentation confidence")
-    parser.add_argument("--no-depth", action="store_true",
-                        help="Disable the monocular depth model for faster visual debugging")
-    parser.add_argument("--depth-size", type=int, default=392,
-                        help="Depth model input size (multiple of 14, default 392)")
-    parser.add_argument("--no-speech", action="store_true",
-                        help="Disable PC voice announcements")
-    parser.add_argument("--no-voice-control", action="store_true",
-                        help="Start detection immediately without microphone commands")
+    parser.add_argument("--guidance-url", default="http://127.0.0.1:2701/guidance",
+                        help="Local voice server guidance endpoint")
     args = parser.parse_args()
     stream_url = f"http://{args.host}:81/stream"
     distance_url = f"http://{args.host}/distance"
-    haptic_url = f"http://{args.host}/haptic"
-
     models = VisionModels(object_confidence=args.object_conf)
-    depth_model = None if args.no_depth else RelativeDepthModel(input_size=args.depth_size)
 
     distance = DistanceReader(distance_url)
-    haptic = HapticGuide(haptic_url)
-    speech = None if args.no_speech else WindowsSpeech()
-    speech_policy = SpeechPolicy()
-    voice = None if args.no_voice_control else VoiceCommands()
-    dialogue = TargetDialogue()
-    found_state = FoundState()
-    detecting = voice is None
-    search_notice_at = time.monotonic()
+    guidance = GuidanceSender(args.guidance_url)
     distance.start()
-    haptic.start()
-    if speech is not None:
-        speech.start()
-    if voice is not None:
-        voice.start()
+    guidance.start()
     needs_calibration = True
     if CALIBRATION_PATH.exists():
         try:
@@ -424,43 +285,25 @@ def main() -> int:
         print("Preview mode: TOF geometry is approximate; target millimetres require calibration")
     mapping: Mapping | None = None
     objects: list[ObjectTarget] = []
-    frame_index = 0
     fps = 0.0
     fps_started = time.monotonic()
     fps_frames = 0
+    last_search_revision = -1
 
     print(f"Video: {stream_url}")
     print(f"Depth: {distance_url}")
-    print(f"Haptic: {haptic_url}")
-    print(f"PC speech: {'off' if speech is None else 'Windows system voice'}")
-    print("Voice dialogue: ask 杯子在哪里 / 它多远 / 再说一遍 / 停止寻找")
-    print(f"Monocular depth: {'off' if depth_model is None else 'Depth Anything V2 Small, relative inverse depth'}")
-    print("Point your index finger at a detected object, or drag a box for small targets.")
-    print("C: calibrate, M: flip TOF side, S: fit/save, U: undo, X: clear manual target, Q: quit")
-    cv2.namedWindow("ESP32 Vision + TOF Depth", cv2.WINDOW_AUTOSIZE)
-    cv2.setMouseCallback("ESP32 Vision + TOF Depth", interaction.mouse)
+    print(f"Device voice guidance: {args.guidance_url}")
+    print("Point your index finger at a requested object when multiple are visible.")
+    print("C: calibrate, M: flip TOF side, S: fit/save, U: undo, Q: quit")
+    window = "ESP32 Vision + TOF"
+    cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(window, interaction.mouse)
     try:
         for frame in iter_mjpeg_frames(stream_url):
-            if voice is not None:
-                for command in voice.poll():
-                    if command.startswith("HEARD:"):
-                        utterance = command[6:]
-                        previous_target = dialogue.target
-                        reply = dialogue.handle(utterance)
-                        if reply.action in {"search", "stop"}:
-                            detecting = dialogue.target is not None
-                        if previous_target != dialogue.target or reply.action == "stop":
-                            found_state.reset()
-                            speech_policy = SpeechPolicy()
-                            search_notice_at = time.monotonic()
-                            haptic.submit("NO TARGET")
-                            interaction.selected_box = None
-                        if reply.phrase and speech is not None:
-                            speech.submit(reply.phrase)
-                        if reply.action != "ignore":
-                            print(f"Voice: {utterance} -> {reply.action} {dialogue.target}")
-                    elif command != "READY":
-                        print(f"Voice control: {command}")
+            search_target, search_revision = guidance.target_snapshot()
+            if search_revision != last_search_revision:
+                print(f"Search target: {search_target or 'off'}")
+                last_search_revision = search_revision
             height, width = frame.shape[:2]
             if mapping is None:
                 if CALIBRATION_PATH.exists():
@@ -472,7 +315,6 @@ def main() -> int:
                 if mapping is None:
                     mapping = Mapping.approximate(width, height, args.hfov_deg, args.side)
                     print(f"Provisional camera FOV {args.hfov_deg} deg; TOF x-offset {mapping.offset_x_mm:+.1f} mm")
-            frame_index += 1
             fps_frames += 1
             mm, distance_age = distance.snapshot()
             if distance_age > 0.4:
@@ -481,63 +323,30 @@ def main() -> int:
             ray = None
             hit = None
             auto_target = None
-            relative_depth = None
-            if detecting and not interaction.calibration_mode:
+            if not interaction.calibration_mode:
                 ray = models.detect_hand(frame)
                 objects = models.detect_objects(frame)
-                selectable = ([obj for obj in objects if obj.label == dialogue.target]
-                              if voice is not None else objects)
+                selectable = [obj for obj in objects if obj.label == search_target]
                 if ray is not None:
                     hit = first_pointed_object(ray, selectable, width, height)
                 if hit is None:
                     auto_target = single_visible_object(selectable)
-                if depth_model is not None:
-                    relative_depth = depth_model.infer(frame)
             else:
                 objects = []
 
-            now = time.monotonic()
-            elapsed = now - fps_started
+            elapsed = time.monotonic() - fps_started
             if elapsed >= 1.0:
                 fps = fps_frames / elapsed
-                fps_started = now
+                fps_started = time.monotonic()
                 fps_frames = 0
 
-            speech_observations: list[SpeechObservation] = []
             instruction = draw_overlay(frame, objects, ray, hit, mm, fps, mapping,
-                                       interaction, relative_depth, auto_target,
-                                       speech_observations)
-            if detecting and not interaction.calibration_mode:
-                selected_label = speech_observations[0].label if speech_observations else None
-                if voice is not None and selected_label != dialogue.target:
-                    selected_label = None
-                found_state.observe(selected_label)
-                haptic.submit("ALIGNED" if found_state.found else "NO TARGET")
-                if voice is not None and found_state.found and speech_observations:
-                    dialogue.last_observation = speech_observations[0]
-            else:
-                found_state.reset()
-                haptic.submit("NO TARGET")
-            if speech is not None and detecting and not interaction.calibration_mode:
-                phrase = speech_policy.observe(
-                    speech_observations[0] if speech_observations else None, now)
-                if phrase:
-                    speech.submit(phrase)
-                    if voice is not None and speech_observations:
-                        dialogue.remember(speech_observations[0], phrase)
-                    search_notice_at = now
-                elif not found_state.found and now - search_notice_at >= 8.0:
-                    speech.submit("尚未找到目标，请调整方向")
-                    search_notice_at = now
-            if not detecting:
-                cv2.putText(frame, "ASK: WHERE IS THE CUP?", (12, 125),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 255), 2, cv2.LINE_AA)
-            cv2.imshow("ESP32 Vision + TOF Depth", frame)
-            if relative_depth is not None:
-                depth_visual = colourize_relative_depth(relative_depth)
-                cv2.putText(depth_visual, "RELATIVE DEPTH: warm = near", (12, 28),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
-                cv2.imshow("Relative Depth (not millimetres)", depth_visual)
+                                       interaction, auto_target)
+            guidance.submit(
+                instruction if search_target and mapping.calibrated and mm is not None
+                else "NO TARGET"
+            )
+            cv2.imshow(window, frame)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
@@ -565,15 +374,9 @@ def main() -> int:
                           f"pitch={mapping.pitch_deg:+.2f} deg, RMS={mapping.rms_px:.1f} px")
                 except (ValueError, OSError) as error:
                     print(f"Calibration not saved: {error}")
-            elif key == ord("x"):
-                interaction.selected_box = None
     finally:
         models.close()
-        if speech is not None:
-            speech.stop()
-        if voice is not None:
-            voice.stop()
-        haptic.stop()
+        guidance.stop()
         distance.stop()
         cv2.destroyAllWindows()
     return 0

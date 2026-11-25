@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from target_geometry import Mapping, fit_mapping, point_inside_box
+from target_geometry import Mapping, fit_mapping
 
 
 class GeometryTests(unittest.TestCase):
@@ -33,14 +33,12 @@ class GeometryTests(unittest.TestCase):
         self.assertLess(abs(estimated.pitch_deg - truth.pitch_deg), 0.1)
         self.assertLess(estimated.rms_px, 0.5)
 
-    def test_fit_rejects_single_distance_and_cone_boundary(self):
+    def test_fit_rejects_single_distance(self):
         mapping = Mapping.approximate(800, 600)
         with self.assertRaises(ValueError):
             fit_mapping(mapping, [(100, 400, 300), (105, 400, 300), (110, 400, 300)])
         with self.assertRaises(ValueError):
             fit_mapping(mapping, [(100, 400, 300), (100, 400, 300), (250, 400, 300)])
-        self.assertTrue(point_inside_box((50, 50), (0, 0, 100, 100), margin=20))
-        self.assertFalse(point_inside_box((15, 50), (0, 0, 100, 100), margin=20))
 
     def test_distorted_projection_is_recovered_by_fit(self):
         truth = Mapping.approximate(800, 600)

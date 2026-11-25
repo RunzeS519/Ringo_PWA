@@ -18,10 +18,14 @@ export function Welcome() {
 export function Device() {
   const finder = useDeviceFinder(), { t } = useI18n(), { notify } = useTasks()
   const busy = finder.state === 'searching', device = finder.connection
-  const status = device && !busy ? device.name + ' · 电量 ' + device.battery + '%' : t(finder.messageKey)
-  return <TaskPad title="设备连接" intro="这里可查找演示设备，并听取当前状态。"
-    first={{ label: busy ? '取消查找' : finder.state === 'idle' ? '查找设备' : '重新查找', icon: busy ? 'stop' : 'pair',
-      detail: '本地演示 · Ringo0374', press: busy ? finder.cancel : finder.start }}
+  const status = device && !busy ? device.name + ' · 设备在线，尚未验证语音或识别服务' : t(finder.messageKey)
+  const findAndOpen = async () => {
+    const found = await finder.start()
+    if (found && window.location.pathname === '/device') window.location.assign(found.url)
+  }
+  return <TaskPad title="设备连接" intro="查找当前在线的 Ringo 设备，并听取状态。"
+    first={{ label: busy ? '取消查找' : finder.state === 'idle' || finder.state === 'unavailable' ? '查找设备' : '重新查找', icon: busy ? 'stop' : 'pair',
+      detail: '找到设备后打开摄像头画面', press: busy ? finder.cancel : findAndOpen }}
     second={{ label: '听设备状态', icon: 'device', detail: status, press: () => notify(finder.messageKey, 20, 'device-status', status) }}/>
 }
 
@@ -40,7 +44,7 @@ export function Support() {
 
 export function TrustedConnection() {
   const assistance = useAssistance(), { connection } = useDeviceFinder(), { notify } = useTasks()
-  const status = (connection ? connection.name + '，电量 ' + connection.battery + '%。' : '尚未连接 Ringo 设备。') + '当前没有协助请求。'
+  const status = (connection ? connection.name + '在线。' : '尚未找到在线的 Ringo 设备。') + '当前没有协助请求。'
   return <TaskPad title="亲友协助" intro="这是杰米的演示联系人界面。" back="/support?view=contacts"
     first={{ label: assistance.callState === 'connecting' ? '正在联系' : '呼叫杰米', detail: '演示流程，不会拨出电话', icon: 'call', press: assistance.connectJamie, disabled: assistance.callState === 'connecting' }}
     second={{ label: '听请求状态', detail: '设备与协助请求', icon: 'requests', press: () => notify('trusted.empty', 20, 'jamie', status) }}/>

@@ -138,10 +138,3 @@ def fit_mapping(initial: Mapping, samples: list[tuple[float, float, float]]) -> 
     errors = predicted - np.column_stack((u, v))
     result.rms_px = float(np.sqrt(np.mean(np.sum(errors ** 2, axis=1))))
     return result
-
-
-def point_inside_box(point: tuple[float, float], box: tuple[int, int, int, int],
-                     margin: float = 0.0) -> bool:
-    x, y, w, h = box
-    u, v = point
-    return x + margin <= u <= x + w - margin and y + margin <= v <= y + h - margin

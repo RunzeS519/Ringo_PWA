@@ -8,12 +8,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
-    "verify:ui": "node scripts/verify-c1.cjs",
-    "verify:optimization": "node scripts/verify-c1.cjs",
-    "verify:stage-b": "node scripts/verify-c1.cjs",
-    "verify:stage-b-plus": "node scripts/verify-c1.cjs",
-    "verify:refinement": "node scripts/verify-c1.cjs",
-    "verify:c1": "node scripts/verify-c1.cjs"
+    "verify:device": "node scripts/verify-device.cjs",
+    "verify:ui": "node scripts/verify-c1.cjs"
   },
   "dependencies": {
     "react": "^19.3.1",

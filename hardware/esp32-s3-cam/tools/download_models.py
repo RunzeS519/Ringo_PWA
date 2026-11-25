@@ -1,11 +1,10 @@
-"""Download the three PC-side demo models before connecting to the ESP32 AP."""
+"""Download the PC-side hand and object models."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from urllib.request import urlretrieve
 
-from huggingface_hub import snapshot_download
 from ultralytics.utils.downloads import attempt_download_asset
 
 
@@ -33,15 +32,7 @@ def main() -> None:
         if not objects.is_file():
             raise RuntimeError(f"Object model download failed: {objects}")
 
-    depth = MODEL_DIR / "depth-anything-v2-small"
-    if not (depth / "model.safetensors").is_file():
-        print(f"Downloading Depth Anything V2 Small to {depth}")
-        snapshot_download(
-            repo_id="depth-anything/Depth-Anything-V2-Small-hf",
-            local_dir=str(depth),
-            allow_patterns=["config.json", "preprocessor_config.json", "model.safetensors"],
-        )
-    print("All three models are ready in", MODEL_DIR)
+    print("Both vision models are ready in", MODEL_DIR)
 
 
 if __name__ == "__main__":
