@@ -1,0 +1,12 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# React Router handles these paths. Existing assets keep their normal URLs.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

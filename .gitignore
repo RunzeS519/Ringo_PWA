@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .npm-cache/
+.netlify/
 *.tsbuildinfo
 .DS_Store
 *.local
