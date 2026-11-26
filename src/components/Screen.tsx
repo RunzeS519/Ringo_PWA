@@ -32,8 +32,8 @@ export function ReadButton({ text, label }: { text: string; label?: string }) {
   </Button>
 }
 
-export function Screen({ title, intro, back = '/home', backLabel = '返回首页', children }: {
-  title: string; intro?: string; back?: string | null; backLabel?: string; children: ReactNode
+export function Screen({ title, intro, back = '/home', backLabel = '返回首页', brandHeader = false, headerAction, children }: {
+  title: string; intro?: string; back?: string | null; backLabel?: string; brandHeader?: boolean; headerAction?: ReactNode; children: ReactNode
 }) {
   const location = useLocation(), navigate = useNavigate(), speech = useSpeech(), { notify } = useTasks()
   const signature = location.pathname + ':' + title
@@ -45,9 +45,9 @@ export function Screen({ title, intro, back = '/home', backLabel = '返回首页
   }, [title, signature, intro, speech.route])
   return <main id="main-content" className="screen">
     <header className="screen-header">
-      <h1><Button type="button" variant="ghost" className="title-button"
-        onClick={() => notify('guide.home', 20, 'readout', title)}>{title}</Button></h1>
-      {back === null && <img className="brand-mark" src="/assets/ringo-logo.png" alt=""/>}
+      <h1><Button type="button" variant="ghost" className={brandHeader ? 'brand-title' : 'title-button'} aria-label={title}
+        onClick={() => notify('guide.home', 20, 'readout', title)}>{brandHeader ? <img src="/assets/ringo-logo.png" alt=""/> : title}</Button></h1>
+      <div className="header-tools">{back === null && !brandHeader && <img className="brand-mark" src="/assets/ringo-logo.png" alt=""/>}{headerAction}</div>
     </header>
     {back && <div className="screen-back"><ActionButton label={backLabel} icon="back" press={() => {
       if (location.state?.from === back) navigate(-1)

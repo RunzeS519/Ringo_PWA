@@ -1,28 +1,30 @@
-import { useLocation, useSearchParams } from 'react-router-dom'
+import { useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ActionButton, ReadButton, Screen } from '../components/Screen'
 import { CameraPreview } from '../components/CameraPreview'
 import { useI18n } from '../i18n'
 import { useDeviceFinder } from '../hooks/useDeviceFinder'
 import { useAssistance } from '../state/Assistance'
 import { useTasks } from '../state/Tasks'
-import { useSpeech } from '../hooks/useSpeech'
 import { useActivities } from '../hooks/useActivities'
 import { activityTemplates } from '../data/activities'
 import type { ActivityId } from '../data/activities'
+import { useIdentity } from '../state/Identity'
+import { SpeechToggle } from '../components/SpeechToggle'
+import { Button } from '../components/ui/button'
+import { Icon } from '../components/Icon'
 
 export function Welcome() {
-  return <Screen title="选择身份" back="/settings" backLabel="返回语音设置">
-    <ActionButton label="Ringo 用户" icon="user" to="/home"/>
-    <ActionButton label="亲友协助者" icon="people" to="/trusted"/>
+  const identity = useIdentity()
+  return <Screen title="选择身份" back={null}>
+    <ActionButton label="用户" detail="进入 Ringo 用户端" icon="user" to="/home" press={() => identity.choose('user')}/>
+    <ActionButton label="亲友" detail="进入亲友协助端" icon="people" to="/trusted" press={() => identity.choose('trusted')}/>
   </Screen>
 }
 
 export function Settings() {
-  const speech = useSpeech()
   return <Screen title="语音设置" intro="使用系统读屏时，触摸听取内容，双击激活按钮。">
-    <ActionButton label={speech.active ? '使用系统读屏' : '启用 Ringo 语音'} icon="audio"
-      detail={speech.active ? '关闭网页语音，使用手机自带读屏' : '仅在未使用系统读屏时开启'}
-      press={speech.active ? speech.disable : speech.activate}/>
+    <SpeechToggle/>
     <ActionButton label="选择身份" icon="people" to="/welcome"/>
   </Screen>
 }
@@ -39,25 +41,48 @@ export function Device() {
 }
 
 export function Support() {
-  const [query] = useSearchParams(), assistance = useAssistance(), { notify } = useTasks()
-  if (query.get('view') === 'camera') return <CameraPreview/>
-  return <Screen title="请求协助" intro="当前为演示流程，暂不能接通真人。">
-    <ActionButton label={assistance.callState === 'connecting' ? '正在联系杰米' : '呼叫杰米'} icon="call" detail="亲友联系人" primary
-      disabled={assistance.callState === 'connecting'} press={() => { assistance.choose('trusted'); assistance.connectJamie() }}/>
-    <ActionButton label="请求志愿者" detail="暂未接入志愿服务" icon="people" press={() => {
-      assistance.choose('volunteer'); notify('support.volunteerUnavailable', 20, 'assistance-selection')
-    }}/>
-    <ActionButton label="本机摄像头" detail="画面仅在本机预览" icon="cameraOff" to="/support?view=camera"/>
+  const assistance = useAssistance()
+  const [recipient, setRecipient] = useState<string | null>(null)
+  function request(kind: 'trusted' | 'volunteer') {
+    assistance.choose(kind)
+    setRecipient(kind === 'trusted' ? '杰米' : '志愿者')
+  }
+  return <Screen title="请求协助">
+    <ActionButton label="呼叫杰米" icon="call" detail="亲友联系人" primary press={() => request('trusted')}/>
+    <ActionButton label="请求志愿者" icon="people" press={() => request('volunteer')}/>
+    {recipient && <CameraPreview recipient={recipient} onClose={() => setRecipient(null)}/>}
   </Screen>
 }
 
 export function TrustedConnection() {
-  const assistance = useAssistance(), { connection } = useDeviceFinder()
-  const status = (connection ? connection.name + '，电量 ' + connection.battery + '%。' : '尚未连接 Ringo 设备。') + '当前没有协助请求。'
-  return <Screen title="亲友协助" back="/welcome" backLabel="返回选择身份">
-    <ReadButton label="请求状态" text={status}/>
-    <ActionButton label={assistance.callState === 'connecting' ? '正在联系杰米' : '呼叫杰米'} detail="演示流程，不会拨出电话" icon="call" primary
-      press={assistance.connectJamie} disabled={assistance.callState === 'connecting'}/>
+  const assistance = useAssistance(), { connection } = useDeviceFinder(), navigate = useNavigate()
+  const [tab, setTab] = useState<'home' | 'requests' | 'settings'>('home')
+  const [camera, setCamera] = useState(false), [permissions, setPermissions] = useState(false)
+  const pending = assistance.selection === 'trusted' && assistance.requestState === 'pending'
+  return <Screen title="亲友协助" back={null} brandHeader headerAction={<Button variant="ghost" className="identity-link" onClick={() => navigate('/welcome')}>切换身份</Button>}>
+    {tab !== 'settings' && <>
+      {tab === 'home' && <section className="trusted-card" aria-label="联系人与设备">
+        <div className="trusted-contact"><span className="contact-avatar" aria-hidden="true">杰</span><div><h2>杰米</h2><p>亲友协助 · 受限访问</p></div></div>
+        <div className="trusted-device"><div><h3>设备与授权</h3><p>Ringo 设备 · {connection ? '已连接' : '未连接'}</p></div>
+          <strong className="battery-value" aria-label={connection ? '电量 ' + connection.battery + '%' : '暂无电量数据'}>{connection ? connection.battery + '%' : '—'}</strong></div>
+        <Button variant="ghost" className="permission-link" aria-expanded={permissions} onClick={() => setPermissions(!permissions)}>查看授权<Icon name="chevron" size={22}/></Button>
+        {permissions && <p className="permission-detail">摄像头由用户主动开启，画面仅在本机预览。位置未共享。</p>}
+      </section>}
+      <section className="trusted-requests" aria-label="协助请求"><h2>协助请求</h2>
+        <div className="trusted-card request-card"><h3>{pending ? '视频协助请求' : '等待协助请求'}</h3>
+          <p>{pending ? '尚未共享摄像头或位置' : assistance.requestState === 'declined' ? '已婉拒本次请求' : assistance.requestState === 'accepted' ? '已响应本次请求' : '当前暂无待处理请求'}</p>
+          {pending && <div className="request-actions"><Button className="secondary-button" onClick={assistance.decline}>婉拒</Button>
+            <Button className="brand-button" onClick={() => { assistance.respond(); setCamera(true) }}>响应请求</Button></div>}
+        </div>
+      </section>
+      {tab === 'home' && <Button variant="ghost" className="trusted-call" onClick={() => setCamera(true)} aria-label="呼叫杰米"><span><Icon name="call" size={42}/></span><strong>呼叫</strong></Button>}
+    </>}
+    {tab === 'settings' && <div className="trusted-settings"><h2>设置</h2><SpeechToggle/><ActionButton label="选择身份" icon="people" to="/welcome"/></div>}
+    <nav className="trusted-nav" aria-label="亲友端导航">{([
+      ['home', '首页', 'home'], ['requests', '请求', 'requests'], ['settings', '设置', 'settings'],
+    ] as const).map(([value, label, icon]) => <Button key={value} variant="ghost" aria-current={tab === value ? 'page' : undefined}
+      onClick={() => setTab(value)}><Icon name={icon} size={26}/><span>{label}</span></Button>)}</nav>
+    {camera && <CameraPreview recipient="杰米" onClose={() => setCamera(false)}/>}
   </Screen>
 }
 

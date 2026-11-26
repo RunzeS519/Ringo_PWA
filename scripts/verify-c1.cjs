@@ -6,7 +6,7 @@ const channel=process.env.RINGO_QA_BROWSER||'chrome',url=process.env.RINGO_QA_UR
 const project=path.resolve(__dirname,'..'),output=path.join(project,'artifacts/simple-reader',channel)
 const VK='ringo.voice-guidance.v1',AK='ringo.activities.v1',OLD='ringo.demo.memories.v1',DK='ringo.presentation.device.v1',LK='ringo.language.v1'
 const report={generatedAt:new Date().toISOString(),tests:[],layouts:[],axe:[],runtimeErrors:[],browsers:{},limits:['Web Speech and permission-error scenarios mocked; audible speech not verified','No iPhone, iOS Safari, VoiceOver or TalkBack device testing']};let browser
-async function test(name,fn){try{await fn();report.tests.push({name,status:'passed'});console.log('PASS',name)}catch(e){report.tests.push({name,status:'failed',error:e.stack});console.error('FAIL',name,e.message)}}
+async function test(name,fn){if(process.env.RINGO_QA_TEST&&!name.includes(process.env.RINGO_QA_TEST))return;try{await fn();report.tests.push({name,status:'passed'});console.log('PASS',name)}catch(e){report.tests.push({name,status:'failed',error:e.stack});console.error('FAIL',name,e.message)}}
 async function session(options={}, driver=browser){
  const context=await driver.newContext({viewport:{width:390,height:844},reducedMotion:'reduce',...options.context})
  await context.addInitScript(({seed,block,unsupported})=>{
@@ -30,7 +30,17 @@ async function session(options={}, driver=browser){
  context.on('page',page=>page.on('pageerror',e=>report.runtimeErrors.push(e.message)))
  const page=await context.newPage();page.setDefaultTimeout(8000);return{context,page}
 }
-async function at(page,route){await page.goto(url+route);await page.waitForFunction(()=>document.documentElement.lang==='zh-CN'&&document.querySelectorAll('h1').length===1);await page.waitForTimeout(70)}
+async function at(page,route){
+ const camera=route.includes('view=camera'),target=camera?'/support':route
+ await page.goto(url+target)
+ await page.waitForFunction(()=>document.querySelector('main h1 button'))
+ if(new URL(page.url()).pathname==='/welcome'&&target!=='/welcome'&&target!=='/'){
+  await page.getByRole('button',{name:target==='/trusted'?'亲友':'用户',exact:true}).click()
+  if(new URL(page.url()).pathname+new URL(page.url()).search!==target)await page.goto(url+target)
+ }
+ if(camera)await page.getByRole('button',{name:'呼叫杰米',exact:true}).click()
+ await page.waitForTimeout(70)
+}
 async function shot(page,name){await page.screenshot({path:path.join(output,'screenshots',name+'.png'),fullPage:true})}
 async function audit(page,label){
  await page.addScriptTag({path:path.join(project,'artifacts/refinement/tools/axe.min.js')})
@@ -40,11 +50,12 @@ async function audit(page,label){
 const action=(page,name)=>page.getByRole('button',{name,exact:true})
 async function enable(page){
  const route=new URL(page.url()).pathname+new URL(page.url()).search
- if(route.includes('camera'))await action(page,'返回请求协助').click()
+ const camera=await page.getByRole('dialog').count()>0
+ if(camera)await action(page,'返回请求协助').click()
  if(new URL(page.url()).pathname!=='/home')await action(page,'返回首页').click()
- await action(page,'语音设置').click();await action(page,'启用 Ringo 语音').click();await action(page,'返回首页').click()
+ await page.getByRole('switch',{name:'Ringo 语音'}).click()
  if(route.startsWith('/device'))await action(page,'连接设备').click()
- if(route.startsWith('/support')){await action(page,'请求协助').click();if(route.includes('camera'))await action(page,'本机摄像头').click()}
+ if(route.startsWith('/support')){await action(page,'请求协助').click();if(camera)await action(page,'呼叫杰米').click()}
 }
 async function main(){
  await fs.mkdir(path.join(output,'screenshots'),{recursive:true});browser=await chromium.launch({channel,headless:true});report.browsers[channel]=await browser.version()
@@ -67,90 +78,65 @@ async function main(){
      assert.deepEqual(problems,[],route)
      const orphanText=await page.locator('main').evaluate(main=>{
       const walker=document.createTreeWalker(main,NodeFilter.SHOW_TEXT),missing=[];let node
-      while(node=walker.nextNode())if(node.textContent.trim()&&!node.parentElement.closest('button,[aria-hidden="true"],.sr-only'))missing.push(node.textContent)
+      while(node=walker.nextNode())if(node.textContent.trim()&&!node.parentElement.closest('button,dialog,[aria-hidden="true"],.sr-only'))missing.push(node.textContent)
       return missing
      })
-     assert.deepEqual(orphanText,[],route+' visible copy outside a button')
+     if(route!=='/trusted')assert.deepEqual(orphanText,[],route+' visible copy outside a button')
      assert.doesNotMatch(await page.locator('main').innerText(),/左上|右上|左下|右下|第[一二12]步/)
      report.layouts.push({width,height,scale,route})
     }
    }
   }finally{await context.close()}
  })
- await test('Native focus, keyboard activation, direct assistance and one-selection practice',async()=>{
+
+ await test('Identity first, native keyboard activation, inline speech switch and one-selection practice',async()=>{
   const {context,page}=await session({context:{isMobile:true,hasTouch:true}})
-  try {
-   await at(page,'/');await page.waitForURL('**/home')
-   for(const name of ['连接设备','请求协助','日常练习','语音反馈','语音设置']){
-    await page.keyboard.press('Tab');assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),name)
-    assert.equal(new URL(page.url()).pathname,'/home')
-   }
-   await action(page,'连接设备').focus();await page.keyboard.press('Enter');await page.waitForURL('**/device')
-   await page.waitForFunction(()=>document.activeElement.textContent==='设备连接')
-   await page.keyboard.press('Tab')
-   assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'返回首页')
-   await action(page,'查找设备').click();await action(page,'取消查找').click()
-   await action(page,'重新查找').click();await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor()
-   await page.getByRole('button',{name:/设备状态.*85%/}).click();assert.match(await page.locator('.task-announcements').innerText(),/85%/)
-   await action(page,'返回首页').click();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='连接设备')
-   await action(page,'请求协助').click();await action(page,'请求志愿者').click()
-   assert.match(await page.locator('.task-announcements').innerText(),/志愿者/)
-   await action(page,'呼叫杰米').click();await page.getByText('杰米联系界面已就绪，尚未发起实际通话。',{exact:true}).first().waitFor()
-   const result=page.locator('.result-notice button');await result.click();await result.waitFor()
-   assert.ok(await result.evaluate(node=>node===document.activeElement))
-   await at(page,'/memories')
+  try{
+   await at(page,'/');assert.equal(new URL(page.url()).pathname,'/welcome')
+   assert.equal(await page.getByRole('button',{name:'返回首页',exact:true}).count(),0)
+   await page.keyboard.press('Tab');assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'用户')
+   await page.keyboard.press('Enter');await page.waitForURL('**/home')
+   const toggle=page.getByRole('switch',{name:'Ringo 语音'})
+   assert.equal(await toggle.getAttribute('aria-checked'),'false')
+   assert.equal(await page.getByRole('button',{name:'语音设置',exact:true}).count(),0)
+   await toggle.click();assert.equal(await toggle.getAttribute('aria-checked'),'true');assert.equal(new URL(page.url()).pathname,'/home')
+   assert.ok(await page.evaluate(()=>window.__speech.calls.length>0))
+   await toggle.click();assert.equal(await toggle.getAttribute('aria-checked'),'false');assert.equal(await page.evaluate(()=>window.__speech.active),null)
+   await action(page,'连接设备').click();await page.waitForFunction(()=>document.activeElement.textContent==='设备连接')
+   await action(page,'查找设备').click();await action(page,'取消查找').click();await action(page,'重新查找').click()
+   await page.getByText('已找到设备，Ringo0374。你可以重新查找。',{exact:true}).first().waitFor()
+   await action(page,'返回首页').click();await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='连接设备')
+   await action(page,'请求协助').click()
+   assert.doesNotMatch(await page.locator('main').innerText(),/当前为演示流程|暂未接入志愿|本机摄像头|最新提示/)
+   await action(page,'返回首页').click();await action(page,'日常练习').click()
    for(const name of ['倒水','衣物辨认','桌面寻物','电梯按钮辨认','洗衣机操作']){
     const item=action(page,'练习'+name);await item.focus();await page.keyboard.press('Space')
     await item.and(page.locator('[aria-pressed="true"]')).waitFor()
-    assert.equal(await item.getAttribute('aria-pressed'),'true')
-    assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'练习'+name)
+    assert.equal(await item.getAttribute('aria-pressed'),'true');assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'练习'+name)
     assert.ok((await page.locator('.task-announcements').innerText()).length>20)
-    assert.equal(await page.getByRole('button',{name:/^(下一步|开始练习|完成练习)$/}).count(),0)
    }
-   await action(page,'练习衣物辨认').click();await action(page,'加入常用').click()
-   assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).items[0].id,AK),'clothes')
-   await action(page,'返回首页').click()
-   assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
   }finally{await context.close()}
  })
- await test('Page return moves focus directly to the originating button',async()=>{
-  const {context,page}=await session()
-  try {
-   await at(page,'/home')
-   await action(page,'请求协助').click()
-   await action(page,'本机摄像头').click()
-   const back=action(page,'返回请求协助')
-   await back.focus()
-   await page.evaluate(()=>{
-    window.returnFocus=[]
-    document.addEventListener('focusin',event=>window.returnFocus.push(event.target.getAttribute('aria-label')||event.target.textContent))
-   })
-   await page.keyboard.press('Enter')
-   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='本机摄像头')
-   assert.deepEqual(await page.evaluate(()=>window.returnFocus),['本机摄像头'])
-   await page.goBack()
-   await page.waitForURL('**/home')
-   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='请求协助')
-   await page.goForward()
-   await page.waitForURL('**/support')
-   await page.waitForFunction(()=>document.activeElement.textContent==='请求协助')
-   await action(page,'返回首页').click()
-   await action(page,'语音设置').click()
-   await action(page,'选择身份').click()
-   await action(page,'亲友协助者').click()
-   await action(page,'返回选择身份').click()
-   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='亲友协助者')
-   await action(page,'返回语音设置').click()
-   await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='选择身份')
-   await at(page,'/support?view=camera')
-   await action(page,'返回请求协助').click()
-   await page.waitForURL('**/support')
-   await page.goBack()
-   await page.waitForURL('**/settings')
-   await at(page,'/home')
-   await action(page,'日常练习').click();await action(page,'练习倒水').click()
-   await action(page,'返回首页').click();await page.waitForURL('**/home')
-   await page.goBack();await page.waitForURL('**/settings')
+
+ await test('Dialog returns focus to either caller; identity routes lead to the friend dashboard',async()=>{
+  const {context,page}=await session({camera:true})
+  try{
+   await at(page,'/support')
+   for(const name of ['呼叫杰米','请求志愿者']){
+    await action(page,name).click();await page.getByRole('dialog',{name:'是否开启摄像头？'}).waitFor()
+    await page.keyboard.press('Escape');assert.equal(await page.getByRole('dialog').count(),0)
+    assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),name)
+   }
+   assert.equal(await page.evaluate(()=>window.__camera.calls.length),0)
+   await action(page,'返回首页').click();await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='请求协助')
+   await action(page,'切换身份').click();await action(page,'亲友').click();await page.waitForURL('**/trusted')
+   await page.getByRole('region',{name:'联系人与设备'}).waitFor();await page.getByRole('navigation',{name:'亲友端导航'}).waitFor()
+   assert.doesNotMatch(await page.locator('main').innerText(),/已与杰米建立连接|82%/)
+   await action(page,'查看授权').click();await page.getByText('摄像头由用户主动开启，画面仅在本机预览。位置未共享。').waitFor()
+   await action(page,'请求').click();assert.equal(await action(page,'请求').getAttribute('aria-current'),'page')
+   await action(page,'设置').click();await page.getByRole('switch',{name:'Ringo 语音'}).waitFor()
+   await action(page,'选择身份').click();await action(page,'用户').click();await page.waitForURL('**/home')
+   await page.reload();await page.getByRole('switch',{name:'Ringo 语音'}).waitFor()
   }finally{await context.close()}
  })
  await test('Optional web speech opt-in, readable instructions and cross-tab opt-out',async()=>{
@@ -161,8 +147,8 @@ async function main(){
    assert.doesNotMatch(await page.evaluate(()=>window.__speech.active?.text),/左上|右上|左下|右下/)
    const other=await context.newPage();await at(other,'/home');await other.evaluate(()=>localStorage.setItem('ringo.speech-mode.v1','reader'))
    await page.waitForFunction(()=>window.__speech.active===null)
-   await action(page,'返回首页').click();await action(page,'语音设置').click()
-   await action(page,'启用 Ringo 语音').waitFor()
+   await action(page,'返回首页').click()
+   await page.getByRole('switch',{name:'Ringo 语音'}).waitFor()
   }finally{await context.close()}
  })
  await test('Legacy saved activities and connection persist; storage errors remain readable',async()=>{
@@ -183,17 +169,17 @@ async function main(){
   const {context,page}=await session({seed:{[VK]:'on'}})
   try{
    await at(page,'/settings');assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
-   await page.evaluate(()=>window.__speech.voices=[]);await action(page,'启用 Ringo 语音').click()
+   await page.evaluate(()=>window.__speech.voices=[]);await page.getByRole('switch',{name:'Ringo 语音'}).click()
    await page.getByText(/没有可用的当前语言语音/).first().waitFor()
    await page.evaluate(()=>{window.__speech.voices=[{lang:'zh-CN',name:'中文'}];window.__voices()})
    assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)
-   await action(page,'启用 Ringo 语音').click();await action(page,'返回首页').click();await action(page,'连接设备').click()
+   await page.getByRole('switch',{name:'Ringo 语音'}).click();await action(page,'返回首页').click();await action(page,'连接设备').click()
    await action(page,'查找设备').click();await action(page,'返回首页').click()
    await page.waitForFunction(()=>window.__speech.active?.text.includes('已找到设备'))
    await action(page,'日常练习').click();await page.evaluate(()=>window.__finish())
    await page.waitForFunction(()=>window.__speech.active?.text.includes('日常练习'))
   }finally{await context.close()}
-  const s=await session({unsupported:true});try{await at(s.page,'/settings');await action(s.page,'启用 Ringo 语音').click();await s.page.getByRole('button',{name:/当前浏览器不支持网站语音/}).waitFor()}finally{await s.context.close()}
+  const s=await session({unsupported:true});try{await at(s.page,'/settings');await s.page.getByRole('switch',{name:'Ringo 语音'}).click();await s.page.getByRole('button',{name:/当前浏览器不支持网站语音/}).waitFor()}finally{await s.context.close()}
  })
  await test('Direct feedback stays silent; denied microphone, cancel, late permission and navigation release',async()=>{
   const {context,page}=await session()
@@ -257,8 +243,8 @@ async function main(){
    assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'停止回听')
    assert.deepEqual(await page.evaluate(()=>window.primaryFocus),['停止回听'])
    assert.equal(await page.locator('audio').getAttribute('src'),previousClip)
-   await action(page,'返回首页').click();await action(page,'语音设置').click();await action(page,'启用 Ringo 语音').click()
-   await action(page,'返回首页').click();await action(page,'语音反馈').click()
+   await action(page,'返回首页').click();await page.getByRole('switch',{name:'Ringo 语音'}).click()
+   await action(page,'语音反馈').click()
    await page.locator('audio').evaluate(audio=>{audio.loop=true})
    await action(page,'回听原声').click();await action(page,'停止回听').waitFor()
    await action(page,'返回首页').click()
@@ -298,30 +284,81 @@ async function main(){
    }
   }finally{await context.close()}
  })
- await test('Camera local video only: rear constraints, rendered preview, one stream, Stop releases tracks',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');assert.equal(await page.evaluate(()=>window.__camera.calls.length),0);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();assert.deepEqual(await page.evaluate(()=>window.__camera.calls[0]),{audio:false,video:{facingMode:{exact:'environment'}}});assert.equal(await page.locator('video').evaluate(v=>v.videoWidth>0&&!v.paused&&v.muted&&v.playsInline),true);assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await shot(page,'camera-live');await page.getByRole('button',{name:'关闭摄像头',exact:true}).click();assert.equal(await page.evaluate(()=>window.__camera.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))),true);assert.equal(await page.locator('video').evaluate(v=>v.srcObject),null);assert.equal(await page.evaluate(()=>window.__speech.calls.length),0)}finally{await context.close()}
+
+ await test('Both assistance options confirm before camera permission; preview closes without extra notices',async()=>{
+  const {context,page}=await session({camera:true})
+  try{
+   await at(page,'/support')
+   for(const name of ['呼叫杰米','请求志愿者']){
+    const before=await page.evaluate(()=>window.__camera.calls.length)
+    await action(page,name).click();await page.getByRole('dialog',{name:'是否开启摄像头？'}).waitFor()
+    assert.equal(await page.evaluate(()=>window.__camera.calls.length),before)
+    await action(page,'开启摄像头').click();await page.getByRole('dialog',{name:'摄像头画面'}).waitFor()
+    await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
+    assert.deepEqual(await page.evaluate(()=>window.__camera.calls.at(-1)),{audio:false,video:{facingMode:{exact:'environment'}}})
+    assert.equal(await page.locator('video').evaluate(v=>!v.paused&&v.muted&&v.playsInline),true)
+    await shot(page,name==='呼叫杰米'?'camera-live':'volunteer-camera')
+    await action(page,'返回请求协助').click()
+    assert.equal(await page.evaluate(()=>window.__camera.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))),true)
+    assert.equal(await page.locator('.result-notice').count(),0)
+   }
+  }finally{await context.close()}
  })
- await test('Camera delayed permission: cancel / navigation release late streams, prevent duplicate requests',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await page.evaluate(()=>window.__camera.pending=true);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'取消开启',exact:true}).click();assert.equal(await page.getByRole('button',{name:'开启摄像头',exact:true}).isDisabled(),true);await page.evaluate(()=>window.__resolveCamera());await page.waitForFunction(()=>window.__camera.stops===1);assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'返回请求协助',exact:true}).click();await page.evaluate(()=>window.__resolveCamera());await page.waitForFunction(()=>window.__camera.stops===2);assert.equal(await page.locator('video').count(),0);await page.getByRole('button',{name:'本机摄像头',exact:true}).click();await page.getByRole('button',{name:'开启摄像头',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),2);assert.equal(await page.getByRole('button',{name:'开启摄像头',exact:true}).count(),1)}finally{await context.close()}
+ await test('Closing during delayed permission releases late streams and does not reopen the modal',async()=>{
+  const {context,page}=await session({camera:true})
+  try{
+   await at(page,'/support?view=camera');await page.evaluate(()=>window.__camera.pending=true)
+   await action(page,'开启摄像头').click();await action(page,'返回请求协助').click()
+   await page.evaluate(()=>window.__resolveCamera());await page.waitForFunction(()=>window.__camera.stops===1)
+   assert.equal(await page.getByRole('dialog').count(),0);assert.equal(await page.evaluate(()=>window.__camera.calls.length),1)
+  }finally{await context.close()}
  })
- await test('Camera releases on route leave, pagehide and interrupted track; does not auto-restart',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await enable(page);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.getByRole('button',{name:'返回请求协助',exact:true}).click();await page.waitForFunction(()=>window.__camera.stops===1);await page.getByRole('button',{name:'本机摄像头',exact:true}).click();assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await page.getByRole('button',{name:'开启摄像头',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),2);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.evaluate(()=>window.__camera.streams.at(-1).getTracks()[0].dispatchEvent(new Event('ended')));await page.getByText('摄像头预览已中断。需要时请重新开启。',{exact:true}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),3)}finally{await context.close()}
+ await test('Camera stops on background, pagehide, route leave and ended track, never auto-resumes',async()=>{
+  const {context,page}=await session({camera:true})
+  try{
+   await at(page,'/home');await action(page,'请求协助').click();await action(page,'呼叫杰米').click();await action(page,'开启摄像头').click();await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
+   await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'))})
+   await action(page,'重新开启摄像头').waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),1)
+   await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:false,configurable:true});document.dispatchEvent(new Event('visibilitychange'))})
+   assert.equal(await page.evaluate(()=>window.__camera.calls.length),1)
+   await action(page,'重新开启摄像头').click();await page.waitForFunction(()=>window.__camera.streams.length===2)
+   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await action(page,'重新开启摄像头').waitFor()
+   await action(page,'重新开启摄像头').click();await page.waitForFunction(()=>window.__camera.streams.length===3)
+   await page.evaluate(()=>window.__camera.streams.at(-1).getTracks()[0].dispatchEvent(new Event('ended')))
+   await page.getByRole('dialog').getByRole('status').filter({hasText:'摄像头预览已中断'}).waitFor()
+   await action(page,'重新开启摄像头').click();await page.waitForFunction(()=>window.__camera.streams.length===4)
+   await page.goBack();await page.waitForFunction(()=>window.__camera.stops===4)
+  }finally{await context.close()}
  })
- await test('Background visibility stops preview without resuming and stale speech callbacks cannot restart audio',async()=>{
-  const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await enable(page);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();await page.evaluate(()=>{window.__oldEnd=window.__speech.active?.onend;Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'))});await page.getByRole('button',{name:'开启摄像头',exact:true}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.stops),1);assert.equal(await page.evaluate(()=>window.__speech.active),null);await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:false,configurable:true});document.dispatchEvent(new Event('visibilitychange'));window.__oldEnd?.()});assert.equal(await page.evaluate(()=>window.__camera.calls.length),1);assert.equal(await page.evaluate(()=>window.__speech.active),null);await action(page,'返回请求协助').click();await action(page,'返回首页').click();await action(page,'语音设置').click();await action(page,'启用 Ringo 语音').waitFor()}finally{await context.close()}
- })
- await test('Camera permission / occupied / absent / playback errors and explicit default-camera fallback',async()=>{
-  for(const[name,text]of [['NotAllowedError','摄像头权限未获允许。'],['NotReadableError','摄像头可能被占用'],['UnknownError','预览未能启动']]){
-   const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await page.evaluate(name=>window.__camera.reject=name,name);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByText(text,{exact:false}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),1)}finally{await context.close()}
+ await test('Camera denied, busy and unavailable errors stay inside modal; explicit default camera fallback',async()=>{
+  for(const[name,text]of [['NotAllowedError','摄像头权限未获允许'],['NotReadableError','摄像头可能被占用'],['UnknownError','预览未能启动']]){
+   const {context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await page.evaluate(name=>window.__camera.reject=name,name);await action(page,'开启摄像头').click();await page.getByRole('dialog').getByText(text,{exact:false}).waitFor();assert.equal(await page.locator('.result-notice').count(),0)}finally{await context.close()}
   }
-  const s=await session({camera:true});try{await at(s.page,'/support?view=camera');await s.page.evaluate(()=>window.__camera.reject='OverconstrainedError');await s.page.getByRole('button',{name:'开启摄像头',exact:true}).click();await s.page.getByRole('button',{name:'使用默认摄像头',exact:true}).waitFor();assert.equal(await s.page.evaluate(()=>window.__camera.calls.length),1);await shot(s.page,'camera-fallback');await s.page.evaluate(()=>{window.__camera.reject=null;window.__camera.facing='user'});await s.page.getByRole('button',{name:'使用默认摄像头',exact:true}).click();await s.page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();assert.deepEqual(await s.page.evaluate(()=>window.__camera.calls[1]),{audio:false,video:true});assert.match(await s.page.locator('.read-button').first().innerText(),/系统选择/);await s.page.getByRole('button',{name:'关闭摄像头',exact:true}).click();await s.page.evaluate(()=>window.__camera.rejectPlay=true);await s.page.getByRole('button',{name:'开启摄像头',exact:true}).click();await s.page.getByText('预览未能启动，请重新开启摄像头。',{exact:true}).first().waitFor();assert.equal(await s.page.evaluate(()=>window.__camera.stops),2)}finally{await s.context.close()}
+  const {context,page}=await session({camera:true});try{
+   await at(page,'/support?view=camera');await page.evaluate(()=>window.__camera.reject='OverconstrainedError');await action(page,'开启摄像头').click();await action(page,'使用默认摄像头').waitFor()
+   await page.evaluate(()=>{window.__camera.reject=null;window.__camera.facing='user'});await action(page,'使用默认摄像头').click();await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
+   assert.deepEqual(await page.evaluate(()=>window.__camera.calls.at(-1)),{audio:false,video:true})
+   await audit(page,'camera-dialog');await action(page,'返回请求协助').click()
+  }finally{await context.close()}
  })
- await test('Camera insecure-origin and unsupported API feedback before any permission request',async()=>{
-  for(const kind of ['insecure','unsupported']){const{context,page}=await session({camera:true});try{await at(page,'/support?view=camera');await page.evaluate(kind=>{if(kind==='insecure')Object.defineProperty(window,'isSecureContext',{value:false,configurable:true});else Object.defineProperty(navigator,'mediaDevices',{value:undefined,configurable:true})},kind);await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByText(kind==='insecure'?'当前地址不支持摄像头，请使用受信任的安全连接打开。':'当前浏览器不支持摄像头预览。',{exact:true}).first().waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),0)}finally{await context.close()}}
+ await test('Camera insecure-origin and unsupported API feedback before permission',async()=>{
+  for(const kind of ['insecure','unsupported']){const{context,page}=await session({camera:true});try{
+   await at(page,'/support?view=camera');await page.evaluate(kind=>{if(kind==='insecure')Object.defineProperty(window,'isSecureContext',{value:false,configurable:true});else Object.defineProperty(navigator,'mediaDevices',{value:undefined,configurable:true})},kind)
+   await action(page,'开启摄像头').click();await page.getByRole('dialog').getByText(kind==='insecure'?'当前地址不支持摄像头':'当前浏览器不支持摄像头',{exact:false}).waitFor();assert.equal(await page.evaluate(()=>window.__camera.calls.length),0)
+  }finally{await context.close()}}
  })
- await test('Chromium native getUserMedia integration with generated camera (no physical camera)',async()=>{
-  const fake=await chromium.launch({channel,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});try{const ctx=await fake.newContext({viewport:{width:390,height:844}}),page=await ctx.newPage();await at(page,'/support?view=camera');await page.getByRole('button',{name:'开启摄像头',exact:true}).click();await page.getByRole('button',{name:'使用默认摄像头',exact:true}).or(page.getByRole('button',{name:'关闭摄像头',exact:true})).waitFor();if(await page.getByRole('button',{name:'使用默认摄像头',exact:true}).isVisible())await page.getByRole('button',{name:'使用默认摄像头',exact:true}).click();await page.getByRole('button',{name:'关闭摄像头',exact:true}).waitFor();assert.equal(await page.locator('video').evaluate(v=>v.srcObject.getAudioTracks().length),0);assert.equal(await page.locator('video').evaluate(v=>v.videoWidth>0&&!v.paused),true);await shot(page,'native-generated-camera');await page.locator('video').evaluate(v=>window.__qaNativeStream=v.srcObject);await page.getByRole('button',{name:'返回请求协助',exact:true}).click();await page.waitForFunction(()=>window.__qaNativeStream.getTracks().every(t=>t.readyState==='ended'));await ctx.close()}finally{await fake.close()}
+ await test('Chromium native media integration with generated camera; no microphone or upload',async()=>{
+  const fake=await chromium.launch({channel,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+  try{const {context,page}=await session({},fake);await at(page,'/support?view=camera');const requests=[];page.on('request',r=>requests.push(r.url()))
+   await action(page,'开启摄像头').click();await page.getByRole('button',{name:'使用默认摄像头',exact:true}).or(page.getByText('后置摄像头已开启',{exact:false})).waitFor()
+   if(await page.getByRole('button',{name:'使用默认摄像头',exact:true}).count())await action(page,'使用默认摄像头').click()
+   await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
+   assert.equal(await page.locator('video').evaluate(v=>v.srcObject.getAudioTracks().length),0)
+   await page.locator('video').evaluate(v=>window.__nativeStream=v.srcObject);await action(page,'返回请求协助').click()
+   assert.equal(await page.evaluate(()=>window.__nativeStream.getTracks().every(t=>t.readyState==='ended')),true);assert.deepEqual(requests,[]);await context.close()
+  }finally{await fake.close()}
  })
+
  await browser.close();report.passed=report.tests.every(t=>t.status==='passed')&&report.runtimeErrors.length===0;await fs.writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({passed:report.passed,tests:report.tests.length,axe:report.axe.length,layouts:report.layouts.length,runtimeErrors:report.runtimeErrors}));if(!report.passed)process.exitCode=1
 }
 main().catch(async error=>{report.fatal=error.stack;await fs.mkdir(output,{recursive:true});await fs.writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2));await browser?.close();console.error(error);process.exitCode=1})

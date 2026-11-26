@@ -5,7 +5,7 @@ import { ReadButton } from './Screen'
 
 export function SpeechFeedback(){
  const {t}=useI18n(),speech=useSpeech()
- const message=speech.error?t(speech.error):speech.enabled&&!speech.armed?'网页语音已暂停，可在语音设置中重新开启。':''
+ const message=speech.error?t(speech.error):speech.enabled&&!speech.armed?'网页语音已暂停，可在首页重新启用 Ringo 语音。':''
  return <div className="speech-feedback"><span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{message}{speech.preferenceError?t('voice.saveError'):''}</span>{message&&<ReadButton text={message}/>} {speech.preferenceError&&<ReadButton text={t('voice.saveError')}/>}</div>
 }
 // A permanently mounted, SR-first live region. Do not toggle it off with Web Speech state.

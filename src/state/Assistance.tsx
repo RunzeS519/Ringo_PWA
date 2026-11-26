@@ -1,16 +1,13 @@
-import { createContext,useContext,useEffect,useRef,useState } from 'react'
+import { createContext,useContext,useState } from 'react'
 import type { ReactNode } from 'react'
 import { useTasks } from './Tasks'
-// All selections and Jamie connection states in this provider are local presentation data.
+// Browser-local request state. A selection is never reported as a remote connection.
 function useAssistanceState(){
  const [selection,setSelection]=useState<'trusted'|'volunteer'|null>(null)
- const [callState,setCallState]=useState<'connected'|'connecting'>('connected')
- const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+ const [requestState,setRequestState]=useState<'idle'|'pending'|'accepted'|'declined'>('idle')
  const {notify}=useTasks()
- useEffect(()=>()=>clearTimeout(timer.current),[])
- function choose(value:'trusted'|'volunteer'){setSelection(value);notify(value==='trusted'?'support.selectedHelper':'support.selectedVolunteer',20,'assistance-selection')}
- function connectJamie(){if(callState==='connecting')return;setCallState('connecting');notify('trusted.connecting',20,'jamie');timer.current=setTimeout(()=>{setCallState('connected');notify('trusted.ready',30,'jamie')},1200)}
- return {selection,choose,callState,connectJamie}
+ function choose(value:'trusted'|'volunteer'){setSelection(value);setRequestState('pending');notify(value==='trusted'?'support.selectedHelper':'support.selectedVolunteer',20,'assistance-selection')}
+ return {selection,choose,requestState,respond:()=>setRequestState('accepted'),decline:()=>setRequestState('declined')}
 }
 const Context=createContext<ReturnType<typeof useAssistanceState>|null>(null)
 export function AssistanceProvider({children}:{children:ReactNode}){const state=useAssistanceState();return <Context.Provider value={state}>{children}</Context.Provider>}

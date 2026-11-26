@@ -11,6 +11,7 @@ import { DeviceProvider } from './hooks/useDeviceFinder'
 import { TaskProvider, useTasks } from './state/Tasks'
 import { AssistanceProvider } from './state/Assistance'
 import { LanguageProvider, useI18n } from './i18n'
+import { IdentityProvider, useIdentity } from './state/Identity'
 
 function screenPath(path: string) {
   const [pathname, search] = path.split('?')
@@ -21,6 +22,7 @@ function screenPath(path: string) {
 
 function Content() {
   const location = useLocation(), previous = useRef(''), note = useVoiceNote()
+  const { identity } = useIdentity()
   const { notice } = useTasks(), { t } = useI18n()
   const [visibleNotice,setVisibleNotice] = useState<typeof notice>(null)
   useEffect(() => {
@@ -43,22 +45,22 @@ function Content() {
   }, [currentScreen])
   return <div className="app-shell">
     <Routes>
-      <Route path="/" element={<Navigate to="/home" replace/>}/>
-      <Route path="/home" element={<Home note={note}/>}/>
-      <Route path="/settings" element={<Settings/>}/>
+      <Route path="/" element={<Navigate to="/welcome" replace/>}/>
+      <Route path="/home" element={identity === 'user' ? <Home note={note}/> : <Navigate to="/welcome" replace/>}/>
+      <Route path="/settings" element={identity === 'user' ? <Settings/> : <Navigate to="/welcome" replace/>}/>
       <Route path="/welcome" element={<Welcome/>}/>
-      <Route path="/device" element={<Device/>}/>
-      <Route path="/support" element={<Support/>}/>
-      <Route path="/trusted" element={<TrustedConnection/>}/>
-      <Route path="/memories" element={<MyMemories/>}/>
-      <Route path="/feedback" element={<Feedback note={note}/>}/>
-      <Route path="*" element={<Navigate to="/home" replace/>}/>
+      <Route path="/device" element={identity === 'user' ? <Device/> : <Navigate to="/welcome" replace/>}/>
+      <Route path="/support" element={identity === 'user' ? <Support key={location.key}/> : <Navigate to="/welcome" replace/>}/>
+      <Route path="/trusted" element={identity === 'trusted' ? <TrustedConnection/> : <Navigate to="/welcome" replace/>}/>
+      <Route path="/memories" element={identity === 'user' ? <MyMemories/> : <Navigate to="/welcome" replace/>}/>
+      <Route path="/feedback" element={identity === 'user' ? <Feedback note={note}/> : <Navigate to="/welcome" replace/>}/>
+      <Route path="*" element={<Navigate to="/welcome" replace/>}/>
     </Routes>
     <TaskAnnouncements/>
-    {visibleNotice && <div className="result-notice"><ReadButton label="最新提示" text={visibleNotice.text ?? t(visibleNotice.key)}/></div>}
+    {visibleNotice && !['/support', '/trusted', '/welcome'].includes(location.pathname) && <div className="result-notice"><ReadButton label="最新提示" text={visibleNotice.text ?? t(visibleNotice.key)}/></div>}
     <SpeechFeedback/>
   </div>
 }
 export default function App() {
-  return <LanguageProvider><SpeechProvider><TaskProvider><DeviceProvider><AssistanceProvider><Content/></AssistanceProvider></DeviceProvider></TaskProvider></SpeechProvider></LanguageProvider>
+  return <LanguageProvider><SpeechProvider><TaskProvider><DeviceProvider><AssistanceProvider><IdentityProvider><Content/></IdentityProvider></AssistanceProvider></DeviceProvider></TaskProvider></SpeechProvider></LanguageProvider>
 }
