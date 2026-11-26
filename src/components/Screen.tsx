@@ -32,8 +32,12 @@ export function ReadButton({ text, label }: { text: string; label?: string }) {
   </Button>
 }
 
-export function Screen({ title, intro, back = '/home', backLabel = '返回首页', brandHeader = false, headerAction, children }: {
-  title: string; intro?: string; back?: string | null; backLabel?: string; brandHeader?: boolean; headerAction?: ReactNode; children: ReactNode
+export function ReadControl() {
+  return <Button type="button" className="read-control" aria-label="朗读本页"><Icon name="audio" size={22}/><span>朗读</span></Button>
+}
+
+export function Screen({ title, intro, back = '/home', backLabel = '返回首页', brandHeader = false, leading, className = '', children }: {
+  title: string; intro?: string; back?: string | null; backLabel?: string; brandHeader?: boolean; leading?: ReactNode; className?: string; children: ReactNode
 }) {
   const location = useLocation(), navigate = useNavigate(), speech = useSpeech(), { notify } = useTasks()
   const signature = location.pathname + ':' + title
@@ -43,11 +47,11 @@ export function Screen({ title, intro, back = '/home', backLabel = '返回首页
   useEffect(() => {
     speech.route('guide.home', signature, title + '。' + (intro ?? ''))
   }, [title, signature, intro, speech.route])
-  return <main id="main-content" className="screen">
+  return <main id="main-content" className={'screen ' + className}>
     <header className="screen-header">
       <h1><Button type="button" variant="ghost" className={brandHeader ? 'brand-title' : 'title-button'} aria-label={title}
-        onClick={() => notify('guide.home', 20, 'readout', title)}>{brandHeader ? <img src="/assets/ringo-logo.png" alt=""/> : title}</Button></h1>
-      <div className="header-tools">{back === null && !brandHeader && <img className="brand-mark" src="/assets/ringo-logo.png" alt=""/>}{headerAction}</div>
+        onClick={() => notify('guide.home', 20, 'readout', title)}>{leading}{brandHeader ? <img src="/assets/ringo-logo.png" alt=""/> : title}</Button></h1>
+      <ReadControl/>
     </header>
     {back && <div className="screen-back"><ActionButton label={backLabel} icon="back" press={() => {
       if (location.state?.from === back) navigate(-1)

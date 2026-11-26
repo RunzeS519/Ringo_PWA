@@ -43,7 +43,7 @@ export function useCameraPreview(){
   const token=++version.current
   pending.current=true;setRequestPending(true);setPhase('requesting');setMessage('camera.requesting');notify('camera.requesting',20,'camera')
   try{
-   const received=await navigator.mediaDevices.getUserMedia({audio:false,video:defaultCamera?true:{facingMode:{exact:'environment'}}})
+   const received=await navigator.mediaDevices.getUserMedia({audio:false,video:defaultCamera?true:{facingMode:{ideal:'environment'}}})
    if(!mounted.current||version.current!==token||document.hidden){stopStream(received);return}
    stream.current=received
    const tracks=received.getVideoTracks(),element=video.current
