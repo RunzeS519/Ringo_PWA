@@ -18,7 +18,7 @@ from recognition_vision import Detection, find_color, numeric_label, query_color
 
 class IntentTests(unittest.TestCase):
     def test_unrelated_speech_does_not_interrupt_a_visual_task(self):
-        for text in ['本来就烧的温暖幸福','人们中了这个','[unk]','我']:
+        for text in ['本来就烧的温暖幸福','人们中了这个','[unk]','我','楼','层']:
             self.assertFalse(looks_like_request(text))
         for text in ['我想去七楼','白色的衬衫在哪里','这是什么颜色','帮我找水杯','取消','六']:
             self.assertTrue(looks_like_request(text))

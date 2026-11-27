@@ -49,6 +49,8 @@ def stop_command(text: str) -> bool:
 
 def looks_like_request(text: str) -> bool:
     text=compact(text).replace('[unk]','')
+    if text in {'楼','层','找','去','要','第','哪','看'}:
+        return False
     return bool(text) and (number(text) is not None or stop_command(text) or
         any(word in text for word in ('找','楼','层','颜色','色的','色衬','色袜',
                                       '杯','衣服','袜子','在哪','哪里')))
