@@ -242,12 +242,18 @@ bool startWebServer() {
 }
 
 bool startWiFi() {
-  if (RINGO_WIFI_SSID[0] != '\0') {
+  const bool configured = RINGO_WIFI_SSID[0] != '\0';
+  if (configured || RINGO_USE_SAVED_WIFI) {
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
     WiFi.setAutoReconnect(true);
-    Serial.printf("Wi-Fi: connecting to phone hotspot %s\n", RINGO_WIFI_SSID);
-    WiFi.begin(RINGO_WIFI_SSID, RINGO_WIFI_PASSWORD);
+    if (configured) {
+      Serial.printf("Wi-Fi: connecting to phone hotspot %s\n", RINGO_WIFI_SSID);
+      WiFi.begin(RINGO_WIFI_SSID, RINGO_WIFI_PASSWORD);
+    } else {
+      Serial.println("Wi-Fi: reconnecting with the stored station settings");
+      WiFi.begin();
+    }
     const uint32_t startedAtMs = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - startedAtMs < 20000) {
       delay(250);

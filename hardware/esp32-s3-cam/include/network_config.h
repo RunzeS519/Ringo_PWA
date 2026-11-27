@@ -15,3 +15,7 @@
 #ifndef RINGO_AUDIO_SERVER
 #define RINGO_AUDIO_SERVER "192.168.4.2"
 #endif
+
+#ifndef RINGO_USE_SAVED_WIFI
+#define RINGO_USE_SAVED_WIFI 0
+#endif

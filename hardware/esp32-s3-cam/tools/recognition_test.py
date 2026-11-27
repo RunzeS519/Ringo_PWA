@@ -87,6 +87,7 @@ async def serve_audio(args, state, events, stop, ready, feedback):
         recognizer = (KaldiRecognizer(model,SAMPLE_RATE,speech_grammar()) if args.asr=='guided'
                       else KaldiRecognizer(model,SAMPLE_RATE))
         playing = False
+        haptic_requested = False
         request_task = None
         print('DEVICE AUDIO CONNECTED',flush=True)
 
@@ -105,7 +106,7 @@ async def serve_audio(args, state, events, stop, ready, feedback):
                     events.put(event)
 
         async def playback():
-            nonlocal playing
+            nonlocal playing, haptic_requested
             while True:
                 try:
                     event = events.get_nowait()
@@ -128,6 +129,9 @@ async def serve_audio(args, state, events, stop, ready, feedback):
                     continue
                 playing = True
                 try:
+                    if event.arm and state.snapshot()[2] == 'ANNOUNCING OUTLET':
+                        haptic_requested = True
+                        await ws.send('haptic_hello')
                     print('SPEAK: '+event.text,flush=True)
                     feedback['spoken'] = event.text
                     await ws.send('{"type":"audio_start"}')
@@ -148,10 +152,12 @@ async def serve_audio(args, state, events, stop, ready, feedback):
         playback_task = asyncio.create_task(playback())
         try:
             await ws.send('{"type":"ready","sample_rate":16000}')
-            await ws.send('haptic_hello')
             async for message in ws:
                 if playback_task.done():
                     await playback_task
+                if haptic_requested and state.snapshot()[2] not in ('ANNOUNCING OUTLET','ALIGNING'):
+                    haptic_requested = False
+                    await ws.send('haptic_idle')
                 if isinstance(message, str) and message.startswith('haptic_poll '):
                     fields = message.split()
                     if (len(fields) == 4 and fields[1].isascii() and fields[1].isdigit()

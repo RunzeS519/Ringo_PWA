@@ -9,10 +9,13 @@
 
 namespace {
 constexpr int kSampleRate = 16000;
-constexpr size_t kSamples = 512;
+constexpr size_t kMinMicSamples = 640;   // 40 ms, fits one TCP segment at steady state.
+constexpr size_t kMaxMicSamples = 2048;  // Drain a backlog in fewer WebSocket writes.
 WebSocketsClient socketClient;
-int32_t microphoneBuffer[kSamples];
-int16_t pcmBuffer[kSamples];
+int32_t microphoneBuffer[kMaxMicSamples];
+int16_t pcmBuffer[kMaxMicSamples];
+size_t micPending = 0;
+bool wasListening = false;
 bool audioReady = false;
 bool connected = false;
 bool playing = false;
@@ -61,8 +64,9 @@ bool installMicrophone() {
   config.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
   config.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   config.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-  config.dma_buf_count = 4;
-  config.dma_buf_len = 256;
+  // The Wi-Fi hotspot can stall a write for several hundred milliseconds.
+  config.dma_buf_count = 16;
+  config.dma_buf_len = 512;
   i2s_pin_config_t pins{};
   pins.bck_io_num = RINGO_MIC_BCLK;
   pins.ws_io_num = RINGO_MIC_WS;
@@ -111,6 +115,9 @@ void socketEvent(WStype_t type, uint8_t* payload, size_t length) {
     String message(reinterpret_cast<char*>(payload), length);
     if (message == "haptic_hello") {
       hapticClient = true;
+    } else if (message == "haptic_idle") {
+      hapticClient = pollPending = false;
+      setOutletHaptic(false, 0);
     } else if (hapticClient && pollPending && message.startsWith("haptic_set ")) {
       const String prefix = String("haptic_set ") + lastPoll + " ";
       if (millis() - lastPoll < 350 && message.startsWith(prefix)) {
@@ -183,23 +190,39 @@ void serviceAudioLink() {
   socketClient.loop();
   if (connected && hapticClient && millis() - lastPoll >= 120) {
     lastPoll = millis();
-    pollPending = true;
+    // Report an unavailable driver once. Its state cannot recover until reboot.
+    hapticClient = outletHapticAvailable();
+    pollPending = hapticClient;
     String poll = String("haptic_poll ") + lastPoll + " " +
-        int(outletHapticAvailable()) + " " + int(outletHapticRunning());
+        int(hapticClient) + " " + int(outletHapticRunning());
     socketClient.sendTXT(poll);
   }
   if (playing && millis() - lastAudioAtMs > 400) playing = false;
-  if (!connected || playing || guiding) return;
+  if (!connected || playing || guiding) {
+    micPending = 0;
+    wasListening = false;
+    return;
+  }
 
   size_t bytesRead = 0;
-  if (i2s_read(I2S_NUM_0, microphoneBuffer, sizeof(microphoneBuffer),
-               &bytesRead, 0) == ESP_OK && bytesRead > 0) {
-    const size_t samples = bytesRead / sizeof(int32_t);
-    for (size_t index = 0; index < samples; ++index) {
+  if (!wasListening) {
+    // Discard audio captured during speech playback or disconnection.
+    do {
+      if (i2s_read(I2S_NUM_0, microphoneBuffer, sizeof(microphoneBuffer),
+                   &bytesRead, 0) != ESP_OK) break;
+    } while (bytesRead == sizeof(microphoneBuffer));
+    wasListening = true;
+  }
+  const size_t remaining = (kMaxMicSamples - micPending) * sizeof(int32_t);
+  if (i2s_read(I2S_NUM_0, microphoneBuffer + micPending, remaining, &bytesRead, 0) == ESP_OK)
+    micPending += bytesRead / sizeof(int32_t);
+  if (micPending >= kMinMicSamples) {
+    for (size_t index = 0; index < micPending; ++index) {
       pcmBuffer[index] = static_cast<int16_t>(microphoneBuffer[index] >> 14);
     }
     socketClient.sendBIN(reinterpret_cast<uint8_t*>(pcmBuffer),
-                         samples * sizeof(int16_t));
+                         micPending * sizeof(int16_t));
+    micPending = 0;
   }
   if (millis() - lastStatusAtMs >= 5000) {
     Serial.printf("Audio: connected, playing=%s\n", playing ? "yes" : "no");
