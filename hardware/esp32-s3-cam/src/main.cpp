@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "outlet_haptic.h"
 #include <WiFi.h>
 #include <esp_camera.h>
 #include <esp_http_server.h>
@@ -125,8 +126,9 @@ esp_err_t streamHandler(httpd_req_t* req) {
     }
 
     const int headerLength = snprintf(header, sizeof(header),
-      "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-      static_cast<unsigned>(jpegLength));
+      "Content-Type: image/jpeg\r\nContent-Length: %u\r\nX-Capture-Ms: %lu\r\n\r\n",
+      static_cast<unsigned>(jpegLength),
+      static_cast<unsigned long>(frame->timestamp.tv_sec * 1000UL + frame->timestamp.tv_usec / 1000));
     const uint32_t sendStartedAtMs = millis();
     result = httpd_resp_send_chunk(req, kBoundary, strlen(kBoundary));
     if (result == ESP_OK) result = httpd_resp_send_chunk(req, header, headerLength);
@@ -387,14 +389,22 @@ void setup() {
     ? WiFi.localIP() : WiFi.softAPIP();
   Serial.printf("Open: http://%s/\n", address.toString().c_str());
   Serial.printf("TOF UART1: RX=GPIO%d TX=GPIO%d, 115200 8N1\n", kTofRxPin, kTofTxPin);
+  startOutletHaptic();
   startAudioLink();
 }
 
 void loop() {
   static uint32_t audioPauseUntilMs = 0;
-  if (Serial.available() && Serial.read() == 'm') {
-    audioPauseUntilMs = millis() + 10000;
-    Serial.println("Diagnostic: audio network paused for 10 seconds");
+  if (Serial.available()) {
+    const int command = Serial.read();
+    if (command == 'm') {
+      setOutletHaptic(false, 0);
+      audioPauseUntilMs = millis() + 10000;
+      Serial.println("Diagnostic: audio network paused for 10 seconds");
+    } else if (command == 'b' || command == 's') {
+      // Bench check before starting the PC recognition service.
+      setOutletHaptic(command == 'b', millis() + 750);
+    }
   }
   serviceTof();
   if (static_cast<int32_t>(millis() - audioPauseUntilMs) >= 0) serviceAudioLink();

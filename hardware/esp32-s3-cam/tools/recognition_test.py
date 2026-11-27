@@ -17,6 +17,7 @@ import cv2
 from recognition_intent import Intent, route_intent, stop_command, looks_like_request, speech_grammar
 from recognition_session import RecognitionSession, Speech
 from recognition_vision import VisionRecognizer, central_box
+from outlet_vision import OutletVision
 from recognition_stream import iter_mjpeg_frames, waiting_video_image
 from voice_server import SAMPLE_RATE, synthesize_pcm
 
@@ -25,6 +26,7 @@ WELCOME = '语音已连接。可以说，我想去六楼，帮我找蓝色，或
 API_ERROR = '指令解析服务暂时不可用，请稍后重试。'
 AUDIO_ERROR = '语音服务暂时不可用，请稍后重试。'
 CORE_PHRASES = (WELCOME, API_ERROR, AUDIO_ERROR, '好的，停止当前任务。',
+                '好的，开始寻找练习插座。', '已对准', '暂时无法确认位置',
                 '摄像头或语音设备尚未连接，请稍后重试。',
                 '暂时无法确认目标。请调整光线、距离或角度后重新尝试。',
                 '请说明具体楼层、要找的颜色，或者说帮我找水杯。')
@@ -63,10 +65,11 @@ async def serve_audio(args, state, events, stop, ready, feedback):
     await cache.prepare()
     model = Model(str(Path(args.vosk_model)))  # Relative ASCII path for native Vosk.
     active = False
-    key = os.environ.get('RINGO_API_KEY','').strip()
+    key = '' if args.offline else os.environ.get('RINGO_API_KEY','').strip()
+    interrupted_outlet = False
 
     async def client(ws):
-        nonlocal active
+        nonlocal active, interrupted_outlet
         if active:
             await ws.close(code=1013,reason='Recognition test is busy')
             return
@@ -76,7 +79,11 @@ async def serve_audio(args, state, events, stop, ready, feedback):
             state.connected, state.status = True, 'IDLE'
         while not events.empty():
             events.get_nowait()
-        events.put(Speech(revision,WELCOME))
+        if interrupted_outlet:
+            events.put(Speech(revision, '暂时无法确认位置。请重新说，帮我找插座。'))
+            interrupted_outlet = False
+        else:
+            events.put(Speech(revision,WELCOME))
         recognizer = (KaldiRecognizer(model,SAMPLE_RATE,speech_grammar()) if args.asr=='guided'
                       else KaldiRecognizer(model,SAMPLE_RATE))
         playing = False
@@ -105,19 +112,19 @@ async def serve_audio(args, state, events, stop, ready, feedback):
                 except queue.Empty:
                     await asyncio.sleep(.05)
                     continue
-                if event.revision != state.revision:
+                if not state.valid_speech(event, time.monotonic()):
                     continue
                 # Keep listening while TTS is being prepared; stop/new requests invalidate it.
                 try:
                     pcm = await cache.get(event.text)
                 except Exception as error:
                     print(f'TTS ERROR: {error}',flush=True)
-                    state.fail(event.revision,AUDIO_ERROR)
-                    if event.revision != state.revision:
+                    if not state.valid_speech(event, time.monotonic()):
                         continue
+                    state.fail(event.revision,AUDIO_ERROR)
                     pcm = await cache.get(AUDIO_ERROR)
                     event = Speech(event.revision,AUDIO_ERROR)
-                if event.revision != state.revision:
+                if not state.valid_speech(event, time.monotonic()):
                     continue
                 playing = True
                 try:
@@ -125,6 +132,8 @@ async def serve_audio(args, state, events, stop, ready, feedback):
                     feedback['spoken'] = event.text
                     await ws.send('{"type":"audio_start"}')
                     for offset in range(0,len(pcm),1024):
+                        if not state.valid_speech(event, time.monotonic()):
+                            break
                         chunk = pcm[offset:offset+1024]
                         await ws.send(chunk)
                         await asyncio.sleep(len(chunk)/(SAMPLE_RATE*2))
@@ -139,9 +148,20 @@ async def serve_audio(args, state, events, stop, ready, feedback):
         playback_task = asyncio.create_task(playback())
         try:
             await ws.send('{"type":"ready","sample_rate":16000}')
+            await ws.send('haptic_hello')
             async for message in ws:
                 if playback_task.done():
                     await playback_task
+                if isinstance(message, str) and message.startswith('haptic_poll '):
+                    fields = message.split()
+                    if (len(fields) == 4 and fields[1].isascii() and fields[1].isdigit()
+                            and fields[2] in ('0', '1') and fields[3] in ('0', '1')):
+                        with state.lock:
+                            on = state.poll_motor(time.monotonic(), fields[2] == '1', fields[3] == '1',
+                                                  int(fields[1]))
+                            desired = f'1 {state.last_frame_tick}' if on else '0'
+                        await ws.send(f'haptic_set {fields[1]} {desired}')
+                    continue
                 if playing or not isinstance(message,bytes):
                     continue
                 if recognizer.AcceptWaveform(message):
@@ -168,12 +188,15 @@ async def serve_audio(args, state, events, stop, ready, feedback):
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
+            with state.lock:
+                interrupted_outlet = state.intent == Intent('find_outlet') and state.status in (
+                    'ALIGNING', 'ANNOUNCING OUTLET', 'SEARCHING', 'ACKNOWLEDGING')
+                state.disconnect()
             playback_task.cancel()
             if request_task is not None:
                 request_task.cancel()
             await asyncio.gather(playback_task,*( [request_task] if request_task else []),
                                  return_exceptions=True)
-            state.disconnect()
             active = False
             print('DEVICE AUDIO DISCONNECTED',flush=True)
 
@@ -223,7 +246,7 @@ def main():
     if not args.offline and not os.environ.get('RINGO_API_KEY','').strip():
         parser.error('Enter the school API key through Start-Ringo-Recognition.cmd, or choose --offline')
     if args.text_test:
-        intent = route_intent(args.text_test,os.environ.get('RINGO_API_KEY',''),args.api_base,
+        intent = route_intent(args.text_test,'' if args.offline else os.environ.get('RINGO_API_KEY',''),args.api_base,
                               args.model,args.offline)
         print(json.dumps(intent.__dict__,ensure_ascii=False),flush=True)
         return
@@ -235,9 +258,11 @@ def main():
                  ('这件衣服是什么颜色的',Intent('query_color')),
                  ('帮我找一下水杯',Intent('find_cup')),
                  ('我想去几楼',Intent('clarify'))]
+        if args.offline:
+            cases.append(('帮我找插座', Intent('find_outlet')))
         failed = 0
         for text, expected in cases:
-            actual = route_intent(text,os.environ.get('RINGO_API_KEY',''),args.api_base,args.model,args.offline)
+            actual = route_intent(text,'' if args.offline else os.environ.get('RINGO_API_KEY',''),args.api_base,args.model,args.offline)
             okay = actual==expected
             print(f'INTENT CHECK {"PASS" if okay else "FAIL"} {text} -> {actual}',flush=True)
             failed += not okay
@@ -245,6 +270,7 @@ def main():
             raise SystemExit(1)
         return
     vision = VisionRecognizer()
+    outlet = None
     # Load OCR before requesting hardware interaction; no lazy model download mid-search.
     import numpy as np
     vision.ocr(np.full((128,128,3),255,np.uint8))
@@ -266,17 +292,18 @@ def main():
     if not ready.wait(300) or errors:
         stop.set()
         raise RuntimeError(errors[0] if errors else 'Voice startup timeout')
-    stream = iter_mjpeg_frames(f'http://{args.host}:81/stream')
-    window = 'Ringo Numbers + Colors + Cup'
+    stream = iter_mjpeg_frames(f'http://{args.host}:81/stream', timestamped=True)
+    window = 'Ringo Recognition'
     cv2.namedWindow(window)
     last_image, last_log, frames = None, 0.0, 0
     last_snapshot, snapshot_count=0.0,0
     try:
-        for frame in stream:
+        for captured_at, device_tick, frame in stream:
             now = time.monotonic()
             fresh = frame is not None
             revision,intent,status = state.snapshot()
             detections = []
+            aligned = None
             if fresh:
                 frames += 1
                 if intent:
@@ -284,14 +311,29 @@ def main():
                         cv2.imwrite(args.diagnostic_frame,frame)
                         last_snapshot,snapshot_count=now,snapshot_count+1
                     try:
-                        detections = vision.detect(frame,intent)
+                        if intent.kind == 'find_outlet':
+                            if outlet is None:
+                                outlet = OutletVision.from_disk()
+                            markers = outlet.markers(frame)
+                            detections = outlet.panel(markers)
+                            if status == 'ALIGNING':
+                                aligned = outlet.alignment(markers, frame)
+                        else:
+                            detections = vision.detect(frame,intent)
                     except Exception as error:
                         print('VISION ERROR: '+str(error),flush=True)
-                        event = state.fail(revision,'图像识别暂时不可用，请重新尝试。')
+                        event = (state.track(revision, None, now) if status == 'ALIGNING' else
+                                 state.fail(revision,'图像识别暂时不可用，请重新尝试。'))
                         if event:
                             events.put(event)
                 with state.lock:
-                    event = state.observe(revision,detections,frame.shape,time.monotonic())
+                    recent = time.monotonic() - captured_at <= state.TRACKING_TTL
+                    if status == 'ALIGNING':
+                        recent = recent and state.recent_capture(device_tick, time.monotonic())
+                        event = state.track(revision, aligned if recent else None, captured_at)
+                    else:
+                        event = state.observe(revision, detections, frame.shape, captured_at,
+                                              recent if intent and intent.kind == 'find_outlet' else True)
                     if event:
                         events.put(event)
                 for detection in detections:
@@ -305,7 +347,8 @@ def main():
                 last_image = frame.copy()
             else:
                 with state.lock:
-                    event = state.observe(revision,[],(600,800,3),now,False)
+                    event = (state.track(revision, None, now, fresh=False) if status == 'ALIGNING'
+                             else state.observe(revision, [], (600,800,3), now, False))
                     if event:
                         events.put(event)
                 frame = (last_image.copy() if last_image is not None and now-state.camera_at<2
@@ -316,7 +359,8 @@ def main():
                       f'OCR={getattr(vision,"last_details",[])}',flush=True)
                 last_log = now
             cv2.rectangle(frame,(0,0),(frame.shape[1],82),(20,20,20),-1)
-            lines = (f'{state.status} | {state.intent or "IDLE"} | Audio {state.connected}',
+            phase = f' {state.phase}' if state.status == 'ALIGNING' else ''
+            lines = (f'{state.status}{phase} | {state.intent or "IDLE"} | Audio {state.connected}',
                      f'Intent: {"LOCAL RULES" if args.offline else "SCHOOL LLM"} | Q quit | X stop')
             for i,text in enumerate(lines):
                 cv2.putText(frame,text,(10,28+i*30),cv2.FONT_HERSHEY_SIMPLEX,.48,(255,255,255),1)

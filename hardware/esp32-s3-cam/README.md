@@ -16,7 +16,7 @@ ESP32-S3-CAM 负责摄像头、TOF050F 测距及麦克风/扬声器；电脑运�
 
 所有模块共地。不要将扬声器接 ESP32 GPIO，或将 SPK- 接 GND。若功放板有 `SD/EN` 引脚，按该板说明保持使能。此方案用两组独立 I²S 信号，不能照搬旧 `.ino` 的引脚。GPIO39–42 不再用于外部 JTAG。
 
-TOF050F 接线保持不变：`TXD→GPIO1`、`RXD→GPIO2`、`VIN→3V3`、`GND→GND`。固件已移除 DRV2605L 和振动接口；若模块目前仍接着，**断电后**可拔掉驱动板及电机线路。
+TOF050F 使用 `TXD→GPIO1`、`RXD→GPIO2`、`VIN→3V3`、`GND→GND`。本分支可接 DRV2605L 和 ERM 电机，默认禁振。接线、参数、单测和插座演示见[断电样件上的插座辅助](docs/OUTLET_DEMO.md)。
 
 ## 网络与烧录
 

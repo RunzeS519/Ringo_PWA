@@ -5,6 +5,7 @@
 #include "audio_config.h"
 #include "audio_link.h"
 #include "camera_pins.h"
+#include "outlet_haptic.h"
 
 namespace {
 constexpr int kSampleRate = 16000;
@@ -16,6 +17,9 @@ bool audioReady = false;
 bool connected = false;
 bool playing = false;
 bool guiding = false;
+bool hapticClient = false;
+bool pollPending = false;
+uint32_t lastPoll = 0;
 uint32_t lastAudioAtMs = 0;
 uint32_t lastStatusAtMs = 0;
 
@@ -97,13 +101,33 @@ void socketEvent(WStype_t type, uint8_t* payload, size_t length) {
     connected = true;
     Serial.println("Audio: computer connected");
   } else if (type == WStype_DISCONNECTED) {
+    hapticClient = pollPending = false;
+    setOutletHaptic(false, 0);
     connected = false;
     playing = false;
     guiding = false;
     Serial.println("Audio: computer disconnected");
   } else if (type == WStype_TEXT) {
     String message(reinterpret_cast<char*>(payload), length);
-    if (message.indexOf("\"type\":\"audio_start\"") >= 0) {
+    if (message == "haptic_hello") {
+      hapticClient = true;
+    } else if (hapticClient && pollPending && message.startsWith("haptic_set ")) {
+      const String prefix = String("haptic_set ") + lastPoll + " ";
+      if (millis() - lastPoll < 350 && message.startsWith(prefix)) {
+        pollPending = false;
+        const String command = message.substring(prefix.length());
+        unsigned long captured;
+        char tail;
+        const uint32_t now = millis();
+        if (sscanf(command.c_str(), "1 %lu%c", &captured, &tail) == 1
+            && now - lastPoll < 350 && now - captured < 450) {
+          const uint32_t lease = min(350UL - (now - lastPoll), 450UL - (now - captured));
+          setOutletHaptic(true, now + lease);
+        } else {
+          setOutletHaptic(false, 0);
+        }
+      }
+    } else if (message.indexOf("\"type\":\"audio_start\"") >= 0) {
       playing = true;
       lastAudioAtMs = millis();
     } else if (message.indexOf("\"type\":\"audio_end\"") >= 0) {
@@ -157,6 +181,13 @@ void startAudioLink() {
 void serviceAudioLink() {
   if (!audioReady) return;
   socketClient.loop();
+  if (connected && hapticClient && millis() - lastPoll >= 120) {
+    lastPoll = millis();
+    pollPending = true;
+    String poll = String("haptic_poll ") + lastPoll + " " +
+        int(outletHapticAvailable()) + " " + int(outletHapticRunning());
+    socketClient.sendTXT(poll);
+  }
   if (playing && millis() - lastAudioAtMs > 400) playing = false;
   if (!connected || playing || guiding) return;
 

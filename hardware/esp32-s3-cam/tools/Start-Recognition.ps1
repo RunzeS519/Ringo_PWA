@@ -1,4 +1,4 @@
-param([switch]$Offline, [switch]$Diagnostic, [string]$EspHost = '172.20.10.2')
+param([switch]$Offline, [switch]$Diagnostic, [string]$EspHost = '172.20.10.2', [string]$Bind)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ringoHardware = Split-Path -Parent $PSScriptRoot
@@ -6,12 +6,18 @@ $ringoRepository = Split-Path -Parent (Split-Path -Parent $ringoHardware)
 $ringoWorkspace = Split-Path -Parent $ringoRepository
 $ringoPython = Join-Path $ringoWorkspace '.tmp\ringo-hardware-venv\Scripts\python.exe'
 if ($env:RINGO_PYTHON) { $ringoPython = $env:RINGO_PYTHON }
-$ringoOldKey = $env:RINGO_API_KEY
+if (-not $Offline) { $ringoOldKey = $env:RINGO_API_KEY }
 try {
     if (-not (Test-Path -LiteralPath $ringoPython)) { throw 'Python environment missing. Set RINGO_PYTHON or install dependencies.' }
-    $ringoConfig = Get-Content -LiteralPath (Join-Path $ringoHardware 'include\wifi_secrets.h') -Raw
-    $ringoIP = [regex]::Match($ringoConfig, '#define\s+RINGO_AUDIO_SERVER\s+"([0-9.]+)"').Groups[1].Value
-    if (-not $ringoIP) { throw 'Missing firmware audio server IP.' }
+    $ringoIP = $Bind
+    if (-not $ringoIP) {
+        $ringoConfigPath = Join-Path $ringoHardware 'include\wifi_secrets.h'
+        if (Test-Path -LiteralPath $ringoConfigPath) {
+            $ringoConfig = Get-Content -LiteralPath $ringoConfigPath -Raw
+            $ringoIP = [regex]::Match($ringoConfig, '#define\s+RINGO_AUDIO_SERVER\s+"([0-9.]+)"').Groups[1].Value
+        }
+        if (-not $ringoIP) { throw 'Supply -Bind with the computer IP configured in the ESP32 firmware.' }
+    }
     $ringoLocalIPs = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | ForEach-Object { $_.GetIPProperties().UnicastAddresses | ForEach-Object { $_.Address.ToString() } })
     if ($ringoIP -notin $ringoLocalIPs) { throw "Connect to the phone hotspot. Firmware expects computer IP $ringoIP." }
     $env:PYTHONUTF8='1'
@@ -48,6 +54,6 @@ try {
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
 } finally {
-    $env:RINGO_API_KEY=$ringoOldKey
+    if (-not $Offline) { $env:RINGO_API_KEY=$ringoOldKey }
 }
 Read-Host 'Press Enter to close'

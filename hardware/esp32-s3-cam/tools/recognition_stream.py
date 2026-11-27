@@ -1,13 +1,15 @@
 """Responsive latest-frame MJPEG reader, isolated from earlier demo changes."""
 import threading
+import time
+import re
 import cv2
 import numpy as np
 import requests
 
 
-def iter_mjpeg_frames(url):
+def iter_mjpeg_frames(url, *, timestamped=False):
     condition, stop = threading.Condition(), threading.Event()
-    state={'frame':None,'sequence':0}
+    state={'frame':None,'sequence':0,'at':0.,'tick':None}
 
     def receive():
         with requests.Session() as session:
@@ -27,6 +29,9 @@ def iter_mjpeg_frames(url):
                                 end=buffer.find(b'\xff\xd9',start+2) if start>=0 else -1
                                 if end<0:
                                     break
+                                header = buffer[max(0, start-128):start]
+                                stamp = re.search(rb'\r\nX-Capture-Ms: (\d{1,10})\r\n\r\n$', header)
+                                tick = int(stamp[1]) if stamp else None
                                 newest=bytes(buffer[start:end+2])
                                 del buffer[:end+2]
                             if newest:
@@ -34,6 +39,8 @@ def iter_mjpeg_frames(url):
                                 if frame is not None:
                                     with condition:
                                         state['frame']=frame
+                                        state['at']=time.monotonic()
+                                        state['tick']=tick
                                         state['sequence']+=1
                                         condition.notify()
                             if len(buffer)>2_000_000:
@@ -51,7 +58,9 @@ def iter_mjpeg_frames(url):
                 condition.wait_for(lambda:state['sequence']>sequence,timeout=.1)
                 frame=state['frame'] if state['sequence']>sequence else None
                 sequence=state['sequence']
-            yield frame
+                at=state['at']
+                tick=state['tick']
+            yield (at, tick, frame) if timestamped else frame
     finally:
         stop.set()
         thread.join(timeout=1)

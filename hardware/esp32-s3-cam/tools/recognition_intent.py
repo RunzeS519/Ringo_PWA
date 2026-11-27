@@ -53,13 +53,14 @@ def looks_like_request(text: str) -> bool:
         return False
     return bool(text) and (number(text) is not None or stop_command(text) or
         any(word in text for word in ('找','楼','层','颜色','色的','色衬','色袜',
-                                      '杯','衣服','袜子','在哪','哪里')))
+                                      '杯','插座','衣服','袜子','在哪','哪里')))
 
 
 def speech_grammar() -> str:
     """Bias acoustic recognition toward this demo's vocabulary, with varied phrasing."""
     digits='零一二三四五六七八九'
     phrases=['停止 寻找','停止','取消','不要 找 了',
+             '帮 我 找 插座','插座 在 哪里','帮 我 找 一下 插座',
              '帮 我 找 水杯','我 的 杯子 在 哪里','找 一下 杯子',
              '这 件 衣服 是 什么 颜色 的','这 只 袜子 是 什么 颜色',
              '帮 我 看看 这 是 什么 颜色','我 想 去 几 楼','[unk]']
@@ -84,6 +85,8 @@ def local_intent(text: str) -> Intent:
     text = compact(text)
     if stop_command(text):
         return Intent('stop')
+    if '插座' in text and any(s in text for s in ('找', '哪')):
+        return Intent('find_outlet')
     if number(text) is not None:
         return Intent('find_digit',number(text))
     floor = re.findall(r'(?:第)?([0-9零〇一二两三四五六七八九十]{1,3})(?:楼|层)', text)
@@ -118,6 +121,7 @@ find_color：寻找某种颜色的区域，target为red,blue,yellow,green,white,
 例如“白色的衬衫在哪里”->white。这里只解析颜色，不能声称已识别衣服类别。
 query_color：问眼前衣服/袜子/物体是什么颜色，target为null。
 find_cup：找水杯、杯子，target为null。
+find_outlet：找插座或询问插座在哪里，例如“帮我找插座”，target为null。
 stop：停止或取消当前任务，target为null。
 clarify：没有具体目标、多个无法消歧的目标、暂不支持的任务，target为null。
 “我想去几楼”没有具体楼层，必须clarify。地下楼层、负楼层、三位数楼层暂不支持，不能变成正楼层。
@@ -133,7 +137,7 @@ def validate_intent(data: object) -> Intent:
         return Intent(kind, target)
     if kind == 'find_color' and isinstance(target, str) and target in COLORS:
         return Intent(kind, target)
-    if kind in {'find_cup', 'query_color', 'stop', 'clarify'} and target is None:
+    if kind in {'find_cup', 'find_outlet', 'query_color', 'stop', 'clarify'} and target is None:
         return Intent(kind)
     raise ValueError('Unsupported intent or target')
 
@@ -165,6 +169,8 @@ def route_intent(text: str, api_key: str, api_base: str, model: str,
         # Some school models wrap JSON in a Markdown code fence.
         content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content)
         intent = validate_intent(json.loads(content))
+        if intent.kind == 'find_outlet' and '插座' not in text:
+            return Intent('clarify')
         if intent.kind == 'find_digit':
             # A valid schema alone does not make a guessed floor acceptable.
             mentioned = [number(s) for s in re.findall(r'[0-9零〇一二两三四五六七八九十]+', text)]

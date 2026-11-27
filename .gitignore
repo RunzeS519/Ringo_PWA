@@ -13,6 +13,9 @@ dist/
 /hardware/esp32-s3-cam/**/__pycache__/
 /hardware/esp32-s3-cam/models/
 /hardware/esp32-s3-cam/tools/tof_camera_calibration.json
+/hardware/esp32-s3-cam/tools/outlet_fixture.json
+/hardware/esp32-s3-cam/tools/outlet_fixture.tmp
+/hardware/esp32-s3-cam/include/outlet_motor.local.h
 /hardware/esp32-s3-cam/include/wifi_secrets.h
 /hardware/esp32-s3-cam/tools/ringo_memory.db
 /hardware/esp32-s3-cam/tools/ringo_memory.db-*
