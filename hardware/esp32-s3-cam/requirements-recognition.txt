@@ -1,0 +1,14 @@
+# Install existing vision and voice requirements first.
+# rapidocr 3.10 declares opencv-python-headless. This desktop program needs
+# opencv-python: install rapidocr with --no-deps, then the dependencies below.
+# See docs/RECOGNITION_TEST.md for the exact conflict-free installation commands.
+onnxruntime==1.32.0
+pyclipper>=1.2.0
+Shapely>=1.7.1,!=2.0.4
+PyYAML
+Pillow
+tqdm
+omegaconf!=2.2.1
+requests
+colorlog
+six>=1.15.0

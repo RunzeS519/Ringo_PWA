@@ -2,8 +2,11 @@
 #include <WiFi.h>
 #include <esp_camera.h>
 #include <esp_http_server.h>
+#include <lwip/sockets.h>
+#include <lwip/tcp.h>
 
 #include "camera_pins.h"
+#include "camera_orientation.h"
 #include "audio_link.h"
 #include "network_config.h"
 
@@ -92,13 +95,19 @@ esp_err_t streamHandler(httpd_req_t* req) {
   static const char* kType = "multipart/x-mixed-replace;boundary=frame";
   static const char* kBoundary = "\r\n--frame\r\n";
   char header[96];
+  const int noDelay = 1;
+  setsockopt(httpd_req_to_sockfd(req), IPPROTO_TCP, TCP_NODELAY,
+             &noDelay, sizeof(noDelay));
+  uint32_t lastMetricsAtMs = 0;
   esp_err_t result = httpd_resp_set_type(req, kType);
   if (result != ESP_OK) return result;
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 
   while (true) {
+    const uint32_t captureStartedAtMs = millis();
     camera_fb_t* frame = esp_camera_fb_get();
+    const uint32_t captureMs = millis() - captureStartedAtMs;
     if (!frame) {
       Serial.println("Camera frame capture failed");
       return ESP_FAIL;
@@ -118,6 +127,7 @@ esp_err_t streamHandler(httpd_req_t* req) {
     const int headerLength = snprintf(header, sizeof(header),
       "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
       static_cast<unsigned>(jpegLength));
+    const uint32_t sendStartedAtMs = millis();
     result = httpd_resp_send_chunk(req, kBoundary, strlen(kBoundary));
     if (result == ESP_OK) result = httpd_resp_send_chunk(req, header, headerLength);
     if (result == ESP_OK) result = httpd_resp_send_chunk(req,
@@ -125,7 +135,16 @@ esp_err_t streamHandler(httpd_req_t* req) {
 
     if (converted) free(converted);
     esp_camera_fb_return(frame);
+    if (millis() - lastMetricsAtMs >= 5000) {
+      Serial.printf("Video: capture=%lu ms send=%lu ms bytes=%u RSSI=%d\n",
+        static_cast<unsigned long>(captureMs),
+        static_cast<unsigned long>(millis() - sendStartedAtMs),
+        static_cast<unsigned>(jpegLength), WiFi.RSSI());
+      lastMetricsAtMs = millis();
+    }
     if (result != ESP_OK) break;
+    // Reserve Wi-Fi airtime for the concurrent microphone/speaker connection.
+    vTaskDelay(pdMS_TO_TICKS(80));
   }
   return result;
 }
@@ -154,9 +173,9 @@ bool startCamera() {
   config.pixel_format = PIXFORMAT_JPEG;
   config.grab_mode = CAMERA_GRAB_LATEST;
   config.fb_location = CAMERA_FB_IN_PSRAM;
-  config.jpeg_quality = 12;
+  config.jpeg_quality = 16;
   config.fb_count = 2;
-  config.frame_size = FRAMESIZE_SVGA; // 800x600: enough detail for a face.
+  config.frame_size = FRAMESIZE_VGA; // 640x480 keeps digits readable with less Wi-Fi load.
 
   if (!psramFound()) {
     Serial.println("PSRAM not found; using a smaller single frame buffer");
@@ -173,8 +192,10 @@ bool startCamera() {
 
   sensor_t* sensor = esp_camera_sensor_get();
   if (sensor) {
-    sensor->set_vflip(sensor, 0);
-    sensor->set_hmirror(sensor, 0);
+    sensor->set_vflip(sensor, RINGO_CAMERA_VFLIP);
+    sensor->set_hmirror(sensor, RINGO_CAMERA_HMIRROR);
+    Serial.printf("Camera orientation: hmirror=%d vflip=%d\n",
+                  RINGO_CAMERA_HMIRROR, RINGO_CAMERA_VFLIP);
   }
   return true;
 }
@@ -230,6 +251,8 @@ bool startWiFi() {
       delay(250);
     }
     if (WiFi.status() == WL_CONNECTED) {
+      // Apply after association as well; keep camera/audio latency predictable.
+      WiFi.setSleep(false);
       Serial.printf("Wi-Fi: connected, IP=%s\n", WiFi.localIP().toString().c_str());
       return true;
     }
@@ -368,7 +391,12 @@ void setup() {
 }
 
 void loop() {
+  static uint32_t audioPauseUntilMs = 0;
+  if (Serial.available() && Serial.read() == 'm') {
+    audioPauseUntilMs = millis() + 10000;
+    Serial.println("Diagnostic: audio network paused for 10 seconds");
+  }
   serviceTof();
-  serviceAudioLink();
+  if (static_cast<int32_t>(millis() - audioPauseUntilMs) >= 0) serviceAudioLink();
   delay(2);
 }
