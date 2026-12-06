@@ -1,5 +1,7 @@
 # ESP32-S3-CAM 智能戒指技术验证
 
+> 路线图算法代码与已知限制见 [docs/ROADMAP_IMPLEMENTATION_STATUS.md](docs/ROADMAP_IMPLEMENTATION_STATUS.md)。Rev B（OV2640 + VL53L1X）使用 `ringo-revb` 构建环境；旧 TOF050F UART 演示使用 `esp32-s3-cam`。
+
 这是一个 **ESP32-S3-CAM + TOF050F + DRV2605L + 电脑视觉推理** 的技术验证工程。ESP32 提供摄像头画面、测距数据、振动接口和 Wi-Fi 热点；电脑运行手部关键点、物体分割和单目相对深度模型，选择食指在画面中指向的目标，并结合 TOF 读数估计目标距离。
 
 ## 1. 断电接线
@@ -23,22 +25,25 @@
 
 ## 2. 安装环境和模型
 
-在 Windows PowerShell 中进入仓库的 `hardware\esp32-s3-cam` 目录。需要 Python、PlatformIO；电脑视觉部分需要 `requirements-vision.txt` 中的库。如果 `py -m platformio --version` 提示模块不存在，先运行 `py -m pip install platformio`。联网安装依赖并下载模型后，再连接 ESP32 热点。
+在 Windows PowerShell 中进入本目录 `D:\ring`。需要 Python、PlatformIO；电脑视觉部分需要 `requirements-vision.txt` 中的库。本机 `py -m platformio` 可用，`platformio` 裸命令未加入 PATH。如果 `py -m platformio --version` 提示模块不存在，先运行 `py -m pip install platformio`。
 
 ```powershell
 py --version
 py -m platformio --version
 py -m pip install -r requirements-vision.txt
-py tools\download_models.py
 ```
 
-下载脚本将 MediaPipe 手部模型保存为 `models/hand_landmarker.task`，YOLO 实例分割模型保存为 `models/yolo11n-seg.pt`，Depth Anything V2 Small 单目相对深度模型保存到 `models/depth-anything-v2-small/`。模型权重不提交到 Git；如需离线复制工程，需连同下载后的 `models` 目录一起复制。运行时程序从本地目录加载模型，不要求 ESP32 热点能访问互联网。
+本工作目录已有 `models/hand_landmarker.task`（MediaPipe 手部关键点）、`models/yolo11n-seg.pt`（YOLO 实例分割）和 `models/depth-anything-v2-small/`（Depth Anything V2 Small 单目相对深度，约 99 MB）。复制工程到别的电脑时，要连同 `models` 一起复制；程序从本地目录加载，不要求 ESP32 热点能访问互联网。若第三个目录缺失，可先在有互联网的电脑上下载，再复制整个目录：
+
+```powershell
+py -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='depth-anything/Depth-Anything-V2-Small-hf', local_dir='models/depth-anything-v2-small', allow_patterns=['config.json','preprocessor_config.json','model.safetensors'])"
+```
 
 单目模型来源：[Depth Anything V2 官方仓库](https://github.com/DepthAnything/Depth-Anything-V2)及其 [Small 模型文件](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf)。上述网络均在电脑上运行，ESP32 不运行模型。默认单目模型输入 392×392；CPU 上帧率取决于电脑性能。
 
 ## 3. 烧录并看启动日志
 
-示例配置为 USB 串口 **COM5**、115200 波特率。根据设备管理器显示的 COM 口修改 `platformio.ini` 的 `upload_port` 和 `monitor_port`。
+当前配置为 USB 串口 **COM5**、115200 波特率。如果设备管理器显示另一个 COM 口，先修改 `platformio.ini` 的 `upload_port` 和 `monitor_port`。
 
 ```powershell
 py -m platformio run
@@ -54,7 +59,7 @@ py -m platformio device monitor --port COM5 --baud 115200
 
 ## 4. 分别验证摄像头、TOF、振动
 
-电脑或手机连接 Wi-Fi `ESP32-RING-DEMO`，密码 `esp32cam`。这是 ESP32 在 **2.4 GHz / 信道 6** 建立的本地热点，没有互联网属正常现象。Windows 有时会切回其他 Wi-Fi；测试前用 `netsh wlan show interfaces` 确认当前 SSID 确实是 `ESP32-RING-DEMO`。若扫描不到热点，先断开当前 Wi-Fi 再刷新列表。测试后可切回原网络。
+电脑或手机连接 Wi-Fi `ESP32-RING-DEMO`，密码 `esp32cam`。这是 ESP32 在 **2.4 GHz / 信道 6** 建立的本地热点，没有互联网属正常现象。Windows 有时会从它切回 `SJTU`；测试前用 `netsh wlan show interfaces` 确认当前 SSID 确实是 `ESP32-RING-DEMO`。若扫描不到热点，先断开 `SJTU` 再刷新 Wi-Fi 列表。测试后可切回原网络。
 
 | 测试 | 地址或命令 | 预期 |
 | --- | --- | --- |
@@ -90,6 +95,16 @@ py tools\vision_depth_demo.py --calibrate
 首次运行且没有已完成的标定文件时，程序也会自动进入此模式。若要先看实时识别，可运行 `py tools\vision_depth_demo.py --preview` 跳过自动标定；此时几何关系仍是近似值，不能把 TOF 距离归属给选中物体。按 `M` 切换 TOF 位于相机左侧或右侧。需要用夹具或受控扫描，使可见标记的中心确实对应 TOF 的测量光轴；**红外光斑不可见，单靠图像和一次距离值无法自动找出光轴**。
 
 保持目标静止，确认 TOF 正在输出有效距离，再点击图像中的对应标记中心；至少在三个不同距离采样，距离跨度 ≥80 mm。按 `S` 拟合水平/垂直偏移与夹角。像素拟合残差 >20 px 时不会保存。结果写到 `tools/tof_camera_calibration.json`。`U` 撤销上一点，`C` 退出或再次进入标定。TOF 离线时不能采样；要先预览识别，可按 `C` 暂时跳过。
+
+### 5.3 棋盘平面鲁棒标定（推荐的进阶路线）
+
+先完成第 5.1 节相机内参，再使用**已量过单格边长**的平面棋盘。让棋盘覆盖 TOF 测量方向，在不同距离和倾角保持静止采集至少 20 组图像与 TOF 读数：
+
+```powershell
+py tools\calibrate_tof_plane.py --square-mm 20
+```
+
+按空格采样、回车拟合、`Q` 退出；`20` 只是示例，必须换成实际测得的方格边长（毫米）。程序从棋盘角点与 `solvePnP` 求每帧平面，在平面上拟合不可见的 TOF 射线，用鲁棒损失压制异常样本，并留出样本检验误差。只有留出误差过关、且拟合光轴落在大部分棋盘内部，才保存外参。这个标定仍需实物采样与独立测距验证；它不等于已经证明复杂反射场景的目标距离可靠。
 
 ## 6. 联合演示
 
@@ -130,7 +145,7 @@ py tools\vision_depth_demo.py
 
 | 现象 | 先做什么 |
 | --- | --- |
-| `192.168.4.1` 超时 | 用 `netsh wlan show interfaces` 看 SSID；连接其他 Wi-Fi 时该地址不可达。确认 ESP32 热点后再试。 |
+| `192.168.4.1` 超时 | 用 `netsh wlan show interfaces` 看 SSID；连到 `SJTU` 时该地址不可达。确认 ESP32 热点后再试。 |
 | 扫不到 ESP32 热点 | 看串口是否输出 `Wi-Fi: ESP32-RING-DEMO`；Windows 连着 5 GHz 校园网时先断开再扫描 2.4 GHz。 |
 | TOF `RX bytes=0` | 测 TOF VIN–GND；核对 TOF TXD → GPIO1、RXD → GPIO2、共地；检查接头松动。 |
 | DRV2605L `not found` | 测 VIN–GND；核对 SDA → GPIO21、SCL → GPIO14、共地；驱动板应为地址 `0x5A`。 |
@@ -150,7 +165,6 @@ py tools\vision_depth_demo.py
 - `include/camera_pins.h`、`platformio.ini`：板子引脚和烧录配置。
 - `tools/vision_depth_demo.py`：电脑端预览、选择、标定与振动引导。
 - `tools/mono_depth.py`：单目相对深度推理、目标深度聚合与 TOF 单点换算。
-- `tools/download_models.py`：下载三个电脑端模型；需要在联网时运行一次。
 - `tools/vision_models.py`、`tools/finger_target.py`、`tools/target_geometry.py`：模型推理、二维指向、TOF 投影。
 - `tools/calibrate_camera_intrinsics.py`：棋盘格相机标定。
 - `tests/`：指向、几何标定和单目换算的数值测试；运行 `py -m unittest discover -s tests -v`。

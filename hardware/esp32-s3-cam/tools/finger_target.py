@@ -25,6 +25,7 @@ class FingerRay:
     tip: tuple[float, float]
     direction: tuple[float, float]
     pip: tuple[float, float]
+    landmarks: np.ndarray | None = None
 
 
 @dataclass
@@ -52,7 +53,7 @@ def index_finger_ray(landmarks: np.ndarray, width: int, height: int) -> FingerRa
     # DIP-to-tip has a very short pixel baseline. PIP-to-tip is more stable.
     direction = distal / b
     return FingerRay(tuple(map(float, tip)), tuple(map(float, direction)),
-                     tuple(map(float, pip)))
+                     tuple(map(float, pip)), landmarks.copy())
 
 
 def first_pointed_object(ray: FingerRay, objects: list[ObjectTarget],

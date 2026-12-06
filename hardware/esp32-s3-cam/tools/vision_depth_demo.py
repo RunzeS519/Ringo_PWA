@@ -19,6 +19,8 @@ from mono_depth import RelativeDepthModel, colourize_relative_depth, estimate_ta
 from speech_output import (FoundState, SpeechObservation, SpeechPolicy,
                            VoiceCommands, WindowsSpeech)
 from voice_dialogue import TargetDialogue
+from hand_segmentation import HandSegmenter
+from roadmap_fusion import ScoredTarget, metric_depth_from_tof, rank_targets
 
 
 CALIBRATION_PATH = Path(__file__).with_name("tof_camera_calibration.json")
@@ -185,6 +187,7 @@ def draw_overlay(
     relative_depth: np.ndarray | None = None,
     auto_target: ObjectTarget | None = None,
     speech_observations: list[SpeechObservation] | None = None,
+    scored: ScoredTarget | None = None,
 ) -> str:
     height, width = frame.shape[:2]
     aim = mapping.project(distance_mm) if distance_mm is not None else None
@@ -225,7 +228,7 @@ def draw_overlay(
     if hit is not None:
         cv2.circle(frame, hit.pixel, 7, (255, 0, 255), 2)
 
-    target_obj: ObjectTarget | None = hit.target if hit else auto_target
+    target_obj: ObjectTarget | None = scored.target if scored else (hit.target if hit else auto_target)
     auto_selected = hit is None and auto_target is not None
     if interaction.selected_box is not None:
         x, y, w, h = interaction.selected_box
@@ -272,6 +275,8 @@ def draw_overlay(
             if depth_reading and depth_reading.mode == "mono_estimate":
                 status += " / MONO ESTIMATE"
             status = f"{target_obj.label}: {status}"
+        if scored is not None:
+            status += f" / SCORE {scored.score:.2f}"
         status_colour = colour
         if target_distance is not None:
             cv2.putText(frame, f"{target_obj.label}: TOF {target_distance} mm", (x, max(115, y - 12)),
@@ -395,6 +400,7 @@ def main() -> int:
     haptic_url = f"http://{args.host}/haptic"
 
     models = VisionModels(object_confidence=args.object_conf)
+    hand_segmenter = HandSegmenter()
     depth_model = None if args.no_depth else RelativeDepthModel(input_size=args.depth_size)
 
     distance = DistanceReader(distance_url)
@@ -435,6 +441,7 @@ def main() -> int:
     print(f"PC speech: {'off' if speech is None else 'Windows system voice'}")
     print("Voice dialogue: ask 杯子在哪里 / 它多远 / 再说一遍 / 停止寻找")
     print(f"Monocular depth: {'off' if depth_model is None else 'Depth Anything V2 Small, relative inverse depth'}")
+    print(f"Hand segmentation: {hand_segmenter.mode}; 3D confirmation requires camera calibration and ToF target coverage")
     print("Point your index finger at a detected object, or drag a box for small targets.")
     print("C: calibrate, M: flip TOF side, S: fit/save, U: undo, X: clear manual target, Q: quit")
     cv2.namedWindow("ESP32 Vision + TOF Depth", cv2.WINDOW_AUTOSIZE)
@@ -482,17 +489,25 @@ def main() -> int:
             hit = None
             auto_target = None
             relative_depth = None
+            scored = None
             if detecting and not interaction.calibration_mode:
                 ray = models.detect_hand(frame)
                 objects = models.detect_objects(frame)
                 selectable = ([obj for obj in objects if obj.label == dialogue.target]
                               if voice is not None else objects)
-                if ray is not None:
-                    hit = first_pointed_object(ray, selectable, width, height)
-                if hit is None:
-                    auto_target = single_visible_object(selectable)
                 if depth_model is not None:
                     relative_depth = depth_model.infer(frame)
+                aim = mapping.project(mm) if mm is not None else None
+                hand_mask = hand_segmenter.segment(frame, ray.landmarks if ray else None)
+                metric_depth = metric_depth_from_tof(relative_depth, aim, mm)
+                ranking = rank_targets(selectable, ray, hand_mask, metric_depth,
+                                       mapping, aim, mm)
+                if ranking:
+                    scored = ranking[0]
+                elif ray is not None:
+                    hit = first_pointed_object(ray, selectable, width, height)
+                if scored is None and hit is None:
+                    auto_target = single_visible_object(selectable)
             else:
                 objects = []
 
@@ -506,12 +521,12 @@ def main() -> int:
             speech_observations: list[SpeechObservation] = []
             instruction = draw_overlay(frame, objects, ray, hit, mm, fps, mapping,
                                        interaction, relative_depth, auto_target,
-                                       speech_observations)
+                                       speech_observations, scored)
             if detecting and not interaction.calibration_mode:
                 selected_label = speech_observations[0].label if speech_observations else None
                 if voice is not None and selected_label != dialogue.target:
                     selected_label = None
-                found_state.observe(selected_label)
+                found_state.observe(selected_label if scored and scored.confirmed else None)
                 haptic.submit("ALIGNED" if found_state.found else "NO TARGET")
                 if voice is not None and found_state.found and speech_observations:
                     dialogue.last_observation = speech_observations[0]

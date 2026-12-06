@@ -5,25 +5,36 @@
 #include <esp_http_server.h>
 
 #include "camera_pins.h"
+#ifdef RINGO_REVB_I2C_TOF
+#include <VL53L1X.h>
+#endif
 
 namespace {
 constexpr char kApName[] = "ESP32-RING-DEMO";
 constexpr char kApPassword[] = "esp32cam";
+#ifndef RINGO_REVB_I2C_TOF
 constexpr int kTofRxPin = 1;  // TOF TXD -> ESP32 RX
 constexpr int kTofTxPin = 2;  // TOF RXD -> ESP32 TX
+#endif
 constexpr int kHapticSdaPin = 21;
 constexpr int kHapticSclPin = 14;
 constexpr uint8_t kDrv2605Address = 0x5A;
 constexpr uint32_t kTofPollIntervalMs = 200;
 constexpr uint32_t kTofBaudRates[] = {115200, 38400, 9600};
 
+#ifdef RINGO_REVB_I2C_TOF
+VL53L1X tofSensor;
+bool tofOnline = false;
+#else
 HardwareSerial tofSerial(1);
+#endif
 httpd_handle_t webServer = nullptr;
 httpd_handle_t streamServer = nullptr;
 volatile uint16_t latestDistanceMm = 0;
 volatile uint32_t latestDistanceAtMs = 0;
 uint32_t lastTofQueryAtMs = 0;
 uint32_t lastTofLogAtMs = 0;
+#ifndef RINGO_REVB_I2C_TOF
 uint8_t tofFrame[7]{};
 size_t tofFrameLength = 0;
 size_t tofBaudIndex = 0;
@@ -32,6 +43,7 @@ uint32_t tofRxByteCount = 0;
 bool tofBaudLocked = false;
 bool useBroadcastAddress = false;
 uint8_t tofConsecutiveFrames = 0;
+#endif
 bool hapticOnline = false;
 
 const char kIndexHtml[] PROGMEM = R"HTML(
@@ -285,6 +297,7 @@ bool startWebServer() {
   return true;
 }
 
+#ifndef RINGO_REVB_I2C_TOF
 uint16_t modbusCrc16(const uint8_t* data, size_t length) {
   uint16_t crc = 0xFFFF;
   while (length--) {
@@ -365,16 +378,46 @@ void serviceTof() {
     lastTofLogAtMs = now;
   }
 }
+#else
+void startTof() {
+  tofSensor.setTimeout(100);
+  tofOnline = tofSensor.init(true);  // Rev B I/O rail is 2.8 V.
+  if (!tofOnline) {
+    Serial.println("VL53L1X not found on shared I2C bus");
+    return;
+  }
+  tofSensor.setDistanceMode(VL53L1X::Short);
+  tofSensor.setMeasurementTimingBudget(50000);
+  tofSensor.startContinuous(100);
+  Serial.println("VL53L1X I2C ranging started");
+}
+
+void serviceTof() {
+  if (!tofOnline || !tofSensor.dataReady()) return;
+  const uint16_t value = tofSensor.read(false);
+  if (!tofSensor.timeoutOccurred() &&
+      tofSensor.ranging_data.range_status == VL53L1X::RangeValid &&
+      value > 0 && value <= 600) {
+    latestDistanceMm = value;
+    latestDistanceAtMs = millis();
+  }
+}
+#endif
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
+#ifndef RINGO_REVB_I2C_TOF
   tofSerial.begin(kTofBaudRates[tofBaudIndex], SERIAL_8N1, kTofRxPin, kTofTxPin);
   tofBaudChangedAtMs = millis();
+#endif
   delay(1200);
   Serial.println("\nESP32-S3-CAM demo starting...");
 
   hapticOnline = startHaptic();
+#ifdef RINGO_REVB_I2C_TOF
+  startTof();
+#endif
   Serial.printf("DRV2605L: %s (SDA=GPIO%d SCL=GPIO%d, address=0x%02X)\n",
     hapticOnline ? "online" : "not found", kHapticSdaPin, kHapticSclPin,
     kDrv2605Address);
@@ -402,7 +445,11 @@ void setup() {
 
   Serial.printf("Wi-Fi: %s  password: %s\n", kApName, kApPassword);
   Serial.printf("Open: http://%s/\n", WiFi.softAPIP().toString().c_str());
+#ifdef RINGO_REVB_I2C_TOF
+  Serial.println("TOF VL53L1X: shared I2C with DRV2605L");
+#else
   Serial.printf("TOF UART1: RX=GPIO%d TX=GPIO%d, 115200 8N1\n", kTofRxPin, kTofTxPin);
+#endif
 }
 
 void loop() {
