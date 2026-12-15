@@ -8,6 +8,12 @@ dist/
 .env.*
 !.env.example
 
+# Hardware prototype build output, local calibration and downloaded model weights.
+/hardware/esp32-s3-cam/.pio/
+/hardware/esp32-s3-cam/**/__pycache__/
+/hardware/esp32-s3-cam/models/
+/hardware/esp32-s3-cam/tools/tof_camera_calibration.json
+
 # Keep generated preview and test output local. C1 verification needs these tools.
 /artifacts/*
 !/artifacts/refinement/
