@@ -1,4 +1,4 @@
-export const PRESET_DEVICE={name:'Ringo0374',battery:85,connected:true,source:'preset',version:1} as const
+export const PRESET_DEVICE={name:'Ringo0374',battery:82,connected:true,source:'preset',version:1} as const
 export const DEVICE_SESSION_KEY='ringo.presentation.device.v1'
 export type DeviceConnection=typeof PRESET_DEVICE
 export type FindResult='found'|'not-found'|'unavailable'
@@ -12,7 +12,7 @@ export const presetDeviceService:DeviceFinderService={available:true,find(signal
 })}}
 export const unavailableDeviceService:DeviceFinderService={available:false,async find(){return 'unavailable'}}
 export type FinderState='idle'|'searching'|FindResult|'cancelled'|'error'
-function loadConnection():DeviceConnection|null{try{const value=JSON.parse(localStorage.getItem(DEVICE_SESSION_KEY)||'null');return value?.source==='preset'&&value.version===1&&value.name==='Ringo0374'&&value.battery===85&&value.connected===true?PRESET_DEVICE:null}catch{return null}}
+function loadConnection():DeviceConnection|null{try{const value=JSON.parse(localStorage.getItem(DEVICE_SESSION_KEY)||'null');return value?.source==='preset'&&value.version===1&&value.name==='Ringo0374'&&[82,85].includes(value.battery)&&value.connected===true?PRESET_DEVICE:null}catch{return null}}
 export class DeviceSearchController {
  connection:DeviceConnection|null=loadConnection()
  state:FinderState=this.connection?'found':'idle'

@@ -1,5 +1,6 @@
-import { useSearchParams } from 'react-router-dom'
-import { TaskPad } from '../components/TaskPad'
+import { useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { ActionButton, ReadButton, Screen } from '../components/Screen'
 import { CameraPreview } from '../components/CameraPreview'
 import { useI18n } from '../i18n'
 import { useDeviceFinder } from '../hooks/useDeviceFinder'
@@ -8,73 +9,103 @@ import { useTasks } from '../state/Tasks'
 import { useActivities } from '../hooks/useActivities'
 import { activityTemplates } from '../data/activities'
 import type { ActivityId } from '../data/activities'
+import { useIdentity } from '../state/Identity'
+import { Button } from '../components/ui/button'
+import { Icon } from '../components/Icon'
+import { PRESET_DEVICE } from '../services/deviceFinder'
 
 export function Welcome() {
-  return <TaskPad title="选择身份" intro="左上进入用户首页，右上进入亲友端。"
-    first={{ label: 'Ringo 用户', icon: 'user', to: '/home' }}
-    second={{ label: '亲友协助者', icon: 'people', to: '/trusted' }}/>
+  const identity = useIdentity(), navigate = useNavigate()
+  const [selected, setSelected] = useState<'user' | 'trusted'>('user')
+  return <Screen title="选择身份" back={null} brandHeader className="welcome-screen">
+    <div className="welcome-hero"><img src="/assets/ringo-mark.png" alt=""/><h2>欢迎使用 Ringo</h2></div>
+    <fieldset className="identity-options"><legend className="sr-only">选择身份</legend>
+      {([['user', '我是 Ringo 用户', 'user'], ['trusted', '我是亲友协助者', 'people']] as const).map(([value, label, icon]) =>
+        <label key={value} className={'identity-option' + (selected === value ? ' is-selected' : '')}>
+          <input type="radio" name="identity" value={value} checked={selected === value} onChange={() => setSelected(value)}/>
+          <span className="identity-avatar" aria-hidden="true"><Icon name={icon} size={30}/></span><strong>{label}</strong><span className="identity-radio" aria-hidden="true"/>
+        </label>)}
+    </fieldset>
+    <Button className="brand-button identity-continue" onClick={() => { identity.choose(selected); navigate(selected === 'user' ? '/home' : '/trusted') }}>继续</Button>
+  </Screen>
 }
 
-export function Device() {
-  const finder = useDeviceFinder(), { t } = useI18n(), { notify } = useTasks()
-  const busy = finder.state === 'searching', device = finder.connection
-  const status = device && !busy ? device.name + ' · 电量 ' + device.battery + '%' : t(finder.messageKey)
-  return <TaskPad title="设备连接" intro="这里可查找演示设备，并听取当前状态。"
-    first={{ label: busy ? '取消查找' : finder.state === 'idle' ? '查找设备' : '重新查找', icon: busy ? 'stop' : 'pair',
-      detail: '本地演示 · Ringo0374', press: busy ? finder.cancel : finder.start }}
-    second={{ label: '听设备状态', icon: 'device', detail: status, press: () => notify(finder.messageKey, 20, 'device-status', status) }}/>
+export function Settings() {
+  return <Screen title="设置">
+    <ActionButton label="选择身份" icon="people" to="/welcome"/>
+  </Screen>
 }
 
 export function Support() {
-  const [query] = useSearchParams(), { choose } = useAssistance(), { notify } = useTasks()
-  if (query.get('view') === 'camera') return <CameraPreview/>
-  if (query.get('view') === 'contacts') return <TaskPad title="选择协助对象" intro="这里演示联系流程，无法接通真人。" back="/support"
-    first={{ label: '联系亲友', detail: '杰米', icon: 'call', to: '/trusted', press: () => choose('trusted') }}
-    second={{ label: '请求志愿者', detail: '暂未接入志愿服务', icon: 'people', press: () => {
-      choose('volunteer'); notify('support.volunteerUnavailable', 20, 'assistance-selection')
-    } }}/>
-  return <TaskPad title="请求协助" intro="选择协助对象，或开启仅自己可见的摄像头预览。"
-    first={{ label: '选择联系人', detail: '亲友或志愿者', icon: 'people', to: '/support?view=contacts' }}
-    second={{ label: '本机摄像头', detail: '画面仅在本机预览', icon: 'cameraOff', to: '/support?view=camera' }}/>
+  const assistance = useAssistance()
+  const [recipient, setRecipient] = useState<string | null>(null)
+  function request(kind: 'trusted' | 'volunteer') {
+    assistance.choose(kind)
+    setRecipient(kind === 'trusted' ? '杰米' : '志愿者')
+  }
+  return <Screen title="远程协助" className="support-screen">
+    <ActionButton label="呼叫杰米" icon="call" detail="亲友联系人" primary press={() => request('trusted')}/>
+    <ActionButton label="请求志愿者" icon="people" press={() => request('volunteer')}/>
+    {recipient && <CameraPreview recipient={recipient} onClose={() => setRecipient(null)}/>}
+  </Screen>
 }
 
 export function TrustedConnection() {
-  const assistance = useAssistance(), { connection } = useDeviceFinder(), { notify } = useTasks()
-  const status = (connection ? connection.name + '，电量 ' + connection.battery + '%。' : '尚未连接 Ringo 设备。') + '当前没有协助请求。'
-  return <TaskPad title="亲友协助" intro="这是杰米的演示联系人界面。" back="/support?view=contacts"
-    first={{ label: assistance.callState === 'connecting' ? '正在联系' : '呼叫杰米', detail: '演示流程，不会拨出电话', icon: 'call', press: assistance.connectJamie, disabled: assistance.callState === 'connecting' }}
-    second={{ label: '听请求状态', detail: '设备与协助请求', icon: 'requests', press: () => notify('trusted.empty', 20, 'jamie', status) }}/>
+  const assistance = useAssistance(), { connection } = useDeviceFinder()
+  // This reference dashboard uses the existing presentation fixture, not live telemetry.
+  const device = connection ?? PRESET_DEVICE
+  const [tab, setTab] = useState<'home' | 'requests' | 'settings'>('home')
+  const [camera, setCamera] = useState(false)
+  return <Screen title="亲友协助" back={null} brandHeader className="trusted-screen">
+    {tab !== 'settings' && <>
+      {tab === 'home' && <section className="trusted-card" aria-label="联系人与设备">
+        <div className="trusted-contact"><span className="contact-avatar" aria-hidden="true">杰</span><div><h2>已与杰米建立连接</h2><p>受限访问</p></div></div>
+        <div className="trusted-device"><div><h3>设备与授权</h3><p>Ringo 设备 · 已连接</p></div>
+          <strong className="battery-value" aria-label={'电量 ' + device.battery + '%'}>{device.battery}%</strong></div>
+        <Button variant="ghost" className="permission-link">查看授权<Icon name="chevron" size={22}/></Button>
+      </section>}
+      <section className="trusted-requests" aria-label="协助请求"><h2>协助请求</h2>
+        <div className="trusted-card request-card"><h3>协助完成设备配对</h3>
+          <p>{assistance.requestState === 'declined' ? '已婉拒本次请求' : assistance.requestState === 'accepted' ? '已响应本次请求' : '未共享摄像头或位置'}</p>
+          <div className="request-actions"><Button className="secondary-button" onClick={assistance.decline}>婉拒</Button>
+            <Button className="brand-button" onClick={() => { assistance.respond(); setCamera(true) }}>响应请求</Button></div>
+        </div>
+      </section>
+      {tab === 'home' && <Button variant="ghost" className="trusted-call" onClick={() => setCamera(true)} aria-label="呼叫杰米"><span><Icon name="call" size={42}/></span><strong>呼叫</strong></Button>}
+    </>}
+    {tab === 'settings' && <div className="trusted-settings"><h2>设置</h2><ActionButton label="选择身份" icon="people" to="/welcome"/></div>}
+    <nav className="trusted-nav" aria-label="亲友端导航">{([
+      ['home', '首页', 'home'], ['requests', '请求', 'requests'], ['settings', '设置', 'settings'],
+    ] as const).map(([value, label, icon]) => <Button key={value} variant="ghost" aria-current={tab === value ? 'page' : undefined}
+      onClick={() => setTab(value)}><Icon name={icon} size={26}/><span>{label}</span></Button>)}</nav>
+    {camera && <CameraPreview recipient="杰米" onClose={() => setCamera(false)}/>}
+  </Screen>
 }
 
-const rehearsals: Record<ActivityId, [string, string]> = {
-  'pour-water': ['先用空杯练习，摸到杯把和杯口。', '把空杯放稳，确认杯口在哪里。这次练习不用倒水。'],
-  clothes: ['选一件熟悉的衣物，摸到它的领口。', '找出你惯用的识别标记，说出还想确认的特征。'],
-  'find-object': ['选一件熟悉的物品，放在手边的桌面上。', '用钟点方位描述物品相对你的位置。'],
-  elevator: ['回想一次搭电梯时想确认的信息。', '说出需要询问的楼层或方向。这次只做口头练习。'],
-  washer: ['想一想你要用的洗衣程序。', '说出需要确认的按钮或状态。这次不用启动机器。'],
+const rehearsals: Record<ActivityId, string> = {
+  'pour-water': '用空杯练习：摸到杯把和杯口，再把杯子放稳。不用倒水。',
+  clothes: '选一件熟悉的衣物，摸到领口和识别标记，说出还想确认的特征。',
+  'find-object': '把熟悉的物品放在手边，用钟点方位说出它的位置。',
+  elevator: '说出搭电梯时需要确认的楼层或方向。这次只做口头练习。',
+  washer: '说出想用的洗衣程序，以及需要确认的按钮。不用启动机器。',
 }
 const ids = Object.keys(activityTemplates) as ActivityId[]
 export function MyMemories() {
-  const [query] = useSearchParams(), activities = useActivities(), { t } = useI18n(), { notify } = useTasks()
+  const { state } = useLocation()
+  const [query, setQuery] = useSearchParams(), activities = useActivities(), { t } = useI18n(), { notify } = useTasks()
   const stored = activities.store.items.map(item => item.id)
   const order = [...stored, ...ids.filter(id => !stored.includes(id))]
-  const id = order.find(value => value === query.get('item')) ?? order[0]
-  const name = t(activityTemplates[id].name), saved = stored.includes(id)
-  const picker = '/memories?item=' + id, lesson = picker + '&stage=lesson'
-  const stage = query.get('stage'), steps = rehearsals[id]
-  if (stage === '1' || stage === '2') {
-    const last = stage === '2', line = steps[last ? 1 : 0]
-    return <TaskPad title={name + ' · 第' + stage + '步'} intro={line} back={lesson} backLabel="退出练习"
-      first={{ label: last ? '完成练习' : '下一步', detail: line, icon: last ? 'check' : 'chevron',
-        to: last ? picker : picker + '&stage=2', press: last ? () => notify('activity.practiceEnd', 20, 'practice', name + '练习完成。') : undefined }}
-      second={{ label: '重听这一步', icon: 'repeat', press: () => notify('activity.practiceCue', 20, 'practice', line) }}/>
-  }
-  if (stage === 'lesson') return <TaskPad title={name + '练习'} intro="可以开始两步练习，也可以管理常用事项。" back={picker} backLabel="返回选项"
-    first={{ label: '开始练习', detail: '共两步 · 可随时退出', icon: 'play', to: picker + '&stage=1' }}
-    second={{ label: saved ? '移出常用' : '加入常用', icon: 'book', detail: activities.error || activities.writeError ? t(activities.error ? 'activity.readError' : 'activity.writeError') : saved ? '已在常用事项中' : '常用事项优先出现',
-      disabled: activities.error, press: () => saved ? activities.remove(id) : activities.add(id) }}/>
-  const next = order[(order.indexOf(id) + 1) % order.length]
-  return <TaskPad title="重复事项练习" intro={'当前事项是' + name + '。左上进入，右上换一项。'}
-    first={{ label: '练习' + name, detail: saved ? '常用事项' : '日常练习', icon: 'repeat', to: lesson }}
-    second={{ label: '换个事项', detail: '下一项 · ' + t(activityTemplates[next].name), icon: 'chevron', to: '/memories?item=' + next }}/>
+  const selected = ids.find(id => id === query.get('item'))
+  return <Screen title="日常练习" intro="选一项，听完提示就可以练习。">
+    {order.map(id => <ActionButton key={id} label={'练习' + t(activityTemplates[id].name)} icon="repeat"
+      detail={selected === id ? rehearsals[id] : stored.includes(id) ? '常用事项' : undefined} selected={selected === id}
+      press={() => {
+        setQuery({ item: id }, { replace: true, state })
+        notify('activity.practiceCue', 20, 'practice', t(activityTemplates[id].name) + '。' + rehearsals[id])
+      }}/>)}
+    {selected && <div className="screen-footer"><ActionButton label={stored.includes(selected) ? '移出常用' : '加入常用'} icon="book"
+      detail="常用事项优先出现" disabled={activities.error}
+      press={() => stored.includes(selected) ? activities.remove(selected) : activities.add(selected)}/></div>}
+    {(activities.error || activities.writeError) && <ReadButton text={t(activities.error ? 'activity.readError' : 'activity.writeError')}/>}
+  </Screen>
 }

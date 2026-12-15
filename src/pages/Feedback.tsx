@@ -1,76 +1,77 @@
-import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { TaskPad } from '../components/TaskPad'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Screen } from '../components/Screen'
+import { Button } from '../components/ui/button'
+import { Icon } from '../components/Icon'
 import { useVoiceNote } from '../hooks/useVoiceNote'
 import { useSpeech } from '../hooks/useSpeech'
-import { useTasks } from '../state/Tasks'
+
+const history = [
+  ['2026-11-19', '2026年11月19日', '关于日常练习增加插拔门钥匙的建议'],
+  ['2026-11-16', '2026年11月16日', '关于远程协助使用体验的反馈'],
+  ['2026-11-12', '2026年11月12日', '关于设备语音提示的建议'],
+] as const
 
 export function Feedback({ note }: { note: ReturnType<typeof useVoiceNote> }) {
-  const [query, setQuery] = useSearchParams(), speech = useSpeech(), { notify } = useTasks()
-  const [playing, setPlaying] = useState(false), audio = useRef<HTMLAudioElement>(null)
-  const [url, setUrl] = useState(''), [delivery, setDelivery] = useState('')
-  const file = note.clip?.file
+  const speech = useSpeech(), audio = useRef<HTMLAudioElement>(null), dialog = useRef<HTMLDialogElement>(null)
+  const [review, setReview] = useState(false), [playing, setPlaying] = useState(false), [url, setUrl] = useState('')
+  const file = note.clip?.file, seenFile = useRef(file), playback = useRef(false)
+  const { muteInput } = speech
+  function finishPlayback() { playback.current = false; setPlaying(false); muteInput(false) }
+  function closeReview() { audio.current?.pause(); finishPlayback(); setReview(false) }
   useEffect(() => {
     if (!file) return
-    const next = URL.createObjectURL(file); setUrl(next); setDelivery('')
+    const next = URL.createObjectURL(file)
+    setUrl(next)
+    if (file !== seenFile.current) { seenFile.current = file; setReview(true) }
     return () => URL.revokeObjectURL(next)
   }, [file])
+  useLayoutEffect(() => {
+    const element = dialog.current!
+    if (!review) return
+    element.showModal()
+    return () => element.close()
+  }, [review])
   useEffect(() => {
     const player = audio.current
     const pause = () => { if (document.hidden) player?.pause() }
     const leave = () => player?.pause()
     document.addEventListener('visibilitychange', pause); window.addEventListener('pagehide', leave)
-    return () => { document.removeEventListener('visibilitychange', pause); window.removeEventListener('pagehide', leave); if (player && !player.paused) player.pause() }
-  }, [])
-  useEffect(() => { if (note.phase === 'error') speech.speakOnce('zone.feedback', 'voice-note', note.message) }, [note.phase, note.message, speech.speakOnce])
-  const alert = (text: string) => notify('zone.feedback', 20, 'voice-note', text)
+    return () => {
+      player?.pause()
+      if (playback.current) muteInput(false)
+      document.removeEventListener('visibilitychange', pause); window.removeEventListener('pagehide', leave)
+    }
+  }, [muteInput])
   async function listen() {
     const player = audio.current
     if (!player || !url) return
     if (!player.paused) { player.pause(); return }
-    speech.muteInput(true)
-    try { player.currentTime = 0; await player.play() }
-    catch { speech.muteInput(false); alert('录音未能播放。可以重试，或保存后用系统播放器回听。') }
+    playback.current = true; muteInput(true)
+    try { player.currentTime = 0; await player.play() } catch { finishPlayback() }
   }
-  const canShare = !!file && typeof navigator.share === 'function' && !!navigator.canShare?.({ files: [file] })
-  function save() {
-    if (!file || !url) return
-    const link = document.createElement('a'); link.href = url; link.download = file.name; link.click()
-    setDelivery('已请求保存音频文件。'); alert('已请求保存音频文件，可自行转发。')
-  }
-  function recordAgain() { setQuery({}, { replace: true }); void note.start() }
-  async function deliver() {
-    if (!file) return
-    audio.current?.pause()
-    if (canShare) {
-      try { await navigator.share({ files: [file], title: 'Ringo 语音反馈' }); setDelivery('已交给系统分享。'); alert('已交给系统分享。') }
-      catch (error) { const text = (error as Error).name === 'AbortError' ? '分享已取消，录音仍可回听。' : '系统分享未完成，录音仍保留。'; setDelivery(text); alert(text) }
-    } else save()
-  }
-  const capture = note.phase === 'recording' || note.phase === 'requesting' || note.phase === 'finishing'
-  const review = !!file && !capture && (note.phase === 'ready' || ['review','share','more'].includes(query.get('view') ?? ''))
-  const share = review && query.get('view') === 'share'
-  const duration = '原声 · ' + (note.clip?.seconds ?? 0) + ' 秒'
-  const finishPlayback = () => { setPlaying(false); speech.muteInput(false) }
-  return <>
+  const capture = ['requesting', 'recording', 'finishing'].includes(note.phase)
+  const label = note.phase === 'recording' ? '结束录音' : note.phase === 'requesting' ? '取消开启' : note.phase === 'finishing' ? '整理录音' : '点击录音'
+  return <Screen title="语音反馈" className="feedback-screen">
+    <div className="feedback-intro"><img src="/assets/ringo-mark.png" alt=""/><p>您有什么建议、问题，<br/>都可以与我们聊一聊！</p></div>
+    <Button className="record-button" aria-label={label} disabled={note.phase === 'finishing' || (note.waiting && !capture)}
+      onClick={() => { if (capture) note.stop(); else { audio.current?.pause(); finishPlayback(); void note.start() } }}>
+      <Icon name={capture ? 'stop' : 'mic'} size={60}/><span>{label}</span>
+    </Button>
+    <p className={'record-status' + (note.phase === 'error' ? ' is-error' : '')} role="status">{capture || note.phase === 'error' ? note.message : ''}</p>
+    <section className="feedback-history" aria-labelledby="feedback-history-title"><h2 id="feedback-history-title">历史反馈</h2>
+      {history.map(([date, time, summary]) => <Button key={date} className="feedback-history-row">
+        <span><time dateTime={date}>{time}</time><span>{summary}</span></span><Icon name="chevron" size={22}/>
+      </Button>)}
+    </section>
     <audio hidden ref={audio} src={url || undefined} onPlay={() => setPlaying(true)} onPause={finishPlayback} onEnded={finishPlayback}/>
-    <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{note.message}</span>
-    {review && query.get('view') === 'more' ? <TaskPad title="保存或重录" intro="保存后，即使刷新网页也能保留音频。" back="/feedback?view=share"
-      first={{ label: '保存音频', detail: delivery || '下载到本机', icon: 'share', press: save }}
-      second={{ label: '重新录音', detail: '录好再替换上一段', icon: 'mic', press: recordAgain }}/>
-    : share ? <TaskPad title="处理录音" intro="保存或分享由你决定。重新录音成功后才替换原声。" back="/feedback"
-      first={{ label: canShare ? '分享原声' : '保存音频', detail: delivery || (canShare ? '自行选择接收人' : '保存后可自行转发'), icon: 'share', press: () => { void deliver() } }}
-      second={canShare ? { label: '保存或重录', detail: '下载原声或重新录音', icon: 'mic', to: '/feedback?view=more' } :
-        { label: '重新录音', detail: '成功后替换上一段', icon: 'mic', press: recordAgain }}/>
-    : review ? <TaskPad title="回听反馈" intro={duration + '。录音保留在这次打开的网页里。'} onHelp={() => audio.current?.pause()}
-      first={{ label: playing ? '停止回听' : '回听原声', detail: duration, icon: playing ? 'stop' : 'play', press: () => { void listen() } }}
-      second={{ label: '处理录音', detail: '刷新前可保存或分享', icon: 'share', to: '/feedback?view=share', press: () => audio.current?.pause() }}/>
-    : <TaskPad title="语音反馈" intro={note.message} onHelp={note.stop} exitDetail={capture ? '离开会停止录音' : undefined}
-      first={{ label: note.phase === 'recording' ? '结束录音' : note.phase === 'requesting' ? '取消开启' : note.phase === 'finishing' ? '整理录音' : '开始录音',
-        detail: note.message, icon: capture ? 'stop' : 'mic', disabled: note.phase === 'finishing' || (note.waiting && !capture),
-        press: capture ? note.stop : () => { if (query.has('view')) setQuery({}, { replace: true }); void note.start() } }}
-      second={{ label: file && !capture ? '回听上一段' : capture ? '录音状态' : '录音说明', icon: file && !capture ? 'play' : 'audio',
-        detail: '本机录制 · 自行分享', to: file && !capture ? '/feedback?view=review' : undefined,
-        press: file && !capture ? undefined : () => { alert(capture ? note.message : '左上开始或结束录音。录完可以回听，只有你主动分享才会交给其他人。') } }}/> }
-  </>
+    <dialog ref={dialog} className="review-dialog" aria-label="我的录音" onCancel={event => { event.preventDefault(); closeReview() }}>
+      <div className="dialog-actions">
+        <Button className="secondary-button" aria-pressed={playing} onClick={() => { void listen() }}>回听我的录音</Button>
+        {/* Upload is a presentation-only entry until a receiving service is configured. */}
+        <Button className="brand-button">上传我的反馈</Button>
+        <Button className="secondary-button" onClick={closeReview}>返回</Button>
+      </div>
+      <span className="sr-only" role="status">{playing ? '正在回听录音，再次点击可暂停。' : ''}</span>
+    </dialog>
+  </Screen>
 }

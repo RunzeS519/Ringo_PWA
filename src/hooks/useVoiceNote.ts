@@ -6,14 +6,14 @@ type Clip = { file: File; seconds: number }
 const release = (stream: MediaStream) => stream.getTracks().forEach(track => track.stop())
 function micError(error: unknown) {
   const name = (error as { name?: string })?.name
-  if (name === 'NotAllowedError' || name === 'SecurityError') return '麦克风权限被拒绝。可在浏览器的站点权限里允许，再点左上重试。'
-  if (name === 'NotFoundError') return '找不到麦克风。请连接麦克风，再点左上重试。'
+  if (name === 'NotAllowedError' || name === 'SecurityError') return '麦克风权限被拒绝。可在浏览器的站点权限里允许，再点击录音按钮。'
+  if (name === 'NotFoundError') return '找不到麦克风。请连接麦克风，再点击录音按钮。'
   if (name === 'NotReadableError') return '麦克风暂时无法使用。请关闭占用它的应用，再重试。'
-  return '录音未能完成。请点左上重试。'
+  return '录音未能完成。请点击录音按钮重试。'
 }
 export function useVoiceNote() {
   const speech = useSpeech()
-  const [phase, setPhase] = useState<Phase>('idle'), [message, setMessage] = useState('点左上开始录音。')
+  const [phase, setPhase] = useState<Phase>('idle'), [message, setMessage] = useState('按下录音按钮，就可以说话。')
   const [clip, setClip] = useState<Clip | null>(null), [waiting, setWaiting] = useState(false)
   const pending = useRef(false), version = useRef(0), mounted = useRef(true)
   const preparing = useRef<MediaStream | null>(null)
@@ -24,7 +24,8 @@ export function useVoiceNote() {
     if (preparing.current) { release(preparing.current); preparing.current = null }
     const current = recorder.current
     if (current && current.state !== 'inactive') {
-      current.stop(); release(current.stream); setPhase('finishing'); setMessage('正在整理录音。')
+      current.stop(); release(current.stream); speech.muteInput(false)
+      setPhase('finishing'); setMessage('正在整理录音。')
     } else if (pending.current && !current) {
       ++version.current; speech.muteInput(false); setPhase('idle'); setMessage('已取消。若权限窗口仍打开，请先关闭它。')
     }
@@ -81,14 +82,14 @@ export function useVoiceNote() {
         release(current.stream)
         if (!mounted.current || recorder.current !== current) return
         recorder.current = null; speech.muteInput(false); closeCue()
-        if (!chunks.length) { setPhase('error'); setMessage('没有录到声音。请点左上重新录音。'); return }
+        if (!chunks.length) { setPhase('error'); setMessage('没有录到声音。请点击录音按钮重试。'); return }
         const type = current.mimeType || chunks[0].type
         const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'
         setClip({ file: new File(chunks, 'Ringo-语音反馈.' + ext, { type }), seconds: Math.max(1, Math.round((performance.now() - started) / 1000)) })
-        setPhase('ready'); setMessage('录音已就绪。左上回听，右上保存或分享。')
+        setPhase('ready'); setMessage('录音已就绪，可以回听。')
       }
       recorder.current = current; current.start()
-      navigator.vibrate?.(70); setPhase('recording'); setMessage('正在录音。现在可以说话，点左上结束。')
+      navigator.vibrate?.(70); setPhase('recording'); setMessage('正在录音。现在可以说话，说完选择“结束录音”。')
     } catch (error) {
       preparing.current = null
       if (stream) release(stream)
